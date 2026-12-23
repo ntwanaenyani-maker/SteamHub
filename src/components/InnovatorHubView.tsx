@@ -1,0 +1,616 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Search,
+  ExternalLink,
+  Play,
+  Plus,
+  X,
+  RotateCw,
+  Maximize2,
+  Minimize2,
+  Copy,
+  Check,
+  Lock,
+  Cpu,
+  Box,
+  Code2,
+  Terminal,
+  Calculator,
+  FlaskConical,
+  Keyboard,
+  Smartphone,
+  Palette,
+  Microscope,
+  Puzzle,
+  Gamepad2,
+  Blocks,
+  Sparkles,
+  Power,
+  Trash2,
+} from 'lucide-react';
+import type { AppCategory, RoleKey, SteamApp } from '../types/steamhub';
+import { isAdminRole } from '../utils/rbac';
+import { DesignStudioWorkspace, TypingTrainerWorkspace } from './BuiltInHubWorkspaces';
+
+interface InnovatorHubViewProps {
+  apps: SteamApp[];
+  effectiveRole: RoleKey;
+  theme: 'light' | 'dark';
+  onLaunchApp: (appId: string) => void;
+  onAddApp: (app: Omit<SteamApp, 'id' | 'launchCount' | 'weeklyDelta'>, customUrl?: string) => void;
+  onToggleApp: (appId: string) => void;
+  onDeleteApp: (appId: string) => void;
+}
+
+const CATEGORIES: ('All' | AppCategory)[] = [
+  'All',
+  'Coding',
+  'Robotics',
+  'Design',
+  'Science',
+  'Maths',
+  'Skills',
+];
+
+function renderAppIcon(iconKey: string) {
+  switch (iconKey) {
+    case 'cpu':
+      return <Cpu className="w-5 h-5" />;
+    case 'box':
+      return <Box className="w-5 h-5" />;
+    case 'code':
+      return <Code2 className="w-5 h-5" />;
+    case 'terminal':
+      return <Terminal className="w-5 h-5" />;
+    case 'calculator':
+      return <Calculator className="w-5 h-5" />;
+    case 'flask':
+      return <FlaskConical className="w-5 h-5" />;
+    case 'keyboard':
+      return <Keyboard className="w-5 h-5" />;
+    case 'smartphone':
+      return <Smartphone className="w-5 h-5" />;
+    case 'palette':
+      return <Palette className="w-5 h-5" />;
+    case 'microscope':
+      return <Microscope className="w-5 h-5" />;
+    case 'puzzle':
+      return <Puzzle className="w-5 h-5" />;
+    case 'gamepad':
+      return <Gamepad2 className="w-5 h-5" />;
+    case 'blocks':
+      return <Blocks className="w-5 h-5" />;
+    default:
+      return <Sparkles className="w-5 h-5" />;
+  }
+}
+
+export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
+  apps,
+  effectiveRole,
+  theme,
+  onLaunchApp,
+  onAddApp,
+  onToggleApp,
+  onDeleteApp,
+}) => {
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState<'All' | AppCategory>('All');
+  const [launchedApp, setLaunchedApp] = useState<SteamApp | null>(null);
+  const [frameReloadKey, setFrameReloadKey] = useState(0);
+  const [frameLoading, setFrameLoading] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+
+  // Server-resolved admin-only URLs (strictly empty for non-admin sessions)
+  const [adminUrlMap, setAdminUrlMap] = useState<Record<string, string>>({});
+
+  const [newName, setNewName] = useState('');
+  const [newDesc, setNewDesc] = useState('');
+  const [newCat, setNewCat] = useState<AppCategory>('Coding');
+  const [newUrl, setNewUrl] = useState('');
+
+  const canAdmin = isAdminRole(effectiveRole);
+
+  // Fetch source URLs strictly when viewing as an admin; clear immediately when switching to non-admin
+  useEffect(() => {
+    if (!canAdmin) {
+      setAdminUrlMap({});
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/hub/apps', { credentials: 'same-origin' })
+      .then(async (resp) => {
+        if (!resp.ok || cancelled) return;
+        const payload = await resp.json().catch(() => null);
+        if (!payload?.canViewUrls || !Array.isArray(payload.apps) || cancelled) {
+          setAdminUrlMap({});
+          return;
+        }
+        const map: Record<string, string> = {};
+        for (const item of payload.apps as Array<{ id: string; url?: string }>) {
+          if (item.url) map[item.id] = item.url;
+        }
+        setAdminUrlMap(map);
+      })
+      .catch(() => {
+        if (!cancelled) setAdminUrlMap({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canAdmin]);
+
+  // Allow Escape to close the in-app workspace viewer
+  useEffect(() => {
+    if (!launchedApp) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLaunchedApp(null);
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [launchedApp]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return apps.filter((a) => {
+      if (!canAdmin && !a.enabled) return false;
+      if (category !== 'All' && a.category !== category) return false;
+      if (!q) return true;
+      return (
+        a.name.toLowerCase().includes(q) ||
+        a.description.toLowerCase().includes(q) ||
+        a.category.toLowerCase().includes(q)
+      );
+    });
+  }, [apps, query, category, canAdmin]);
+
+  const resolveAdminUrl = (app: SteamApp): string | undefined => {
+    if (!canAdmin) return undefined;
+    return adminUrlMap[app.id] || app.url;
+  };
+
+  const handleCreate = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedUrl = newUrl.trim();
+    if (!newName.trim() || !cleanedUrl.startsWith('https://')) return;
+    onAddApp(
+      {
+        name: newName.trim(),
+        description: newDesc.trim() || 'Curated STEAM learning tool.',
+        category: newCat,
+        framePolicy: 'direct',
+        enabled: true,
+        accentColor: '#3B5BDB',
+        iconKey: 'code',
+      },
+      cleanedUrl
+    );
+    setNewName('');
+    setNewDesc('');
+    setNewUrl('');
+    setShowAddForm(false);
+  };
+
+  const handleOpen = (app: SteamApp) => {
+    onLaunchApp(app.id);
+    setFrameLoading(app.framePolicy !== 'builtin');
+    setFrameReloadKey((k) => k + 1);
+    setLaunchedApp(app);
+  };
+
+  const handleCopyUrl = async (app: SteamApp) => {
+    const url = resolveAdminUrl(app);
+    if (!url || !navigator.clipboard) return;
+    await navigator.clipboard.writeText(url).catch(() => {});
+    setCopiedId(app.id);
+    setTimeout(() => {
+      setCopiedId((curr) => (curr === app.id ? null : curr));
+    }, 2000);
+  };
+
+  const launchedAdminUrl = launchedApp ? resolveAdminUrl(launchedApp) : undefined;
+  // Same-origin opaque launcher route keeps external URLs hidden from non-admins
+  const launchedFrameSrc = launchedApp
+    ? `/api/hub/launch/${encodeURIComponent(launchedApp.id)}?theme=${theme}&r=${frameReloadKey}`
+    : '';
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            My Innovator Hub · {apps.filter((a) => a.enabled).length} enabled apps
+          </p>
+          <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            STEAM tools launcher
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            Launch coding, robotics, 3D design, and virtual science environments directly inside SteamHub.
+          </p>
+        </div>
+
+        {canAdmin && (
+          <button
+            type="button"
+            onClick={() => setShowAddForm((prev) => !prev)}
+            className="inline-flex items-center gap-2 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-4 py-2 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
+          >
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            Add app
+          </button>
+        )}
+      </div>
+
+      {canAdmin && showAddForm && (
+        <form
+          onSubmit={handleCreate}
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 grid sm:grid-cols-2 lg:grid-cols-4 gap-4"
+        >
+          <div>
+            <label htmlFor="app-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              App name
+            </label>
+            <input
+              id="app-name"
+              required
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="GeoGebra Classic"
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+            />
+          </div>
+          <div>
+            <label htmlFor="app-url" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              HTTPS URL (admin only)
+            </label>
+            <input
+              id="app-url"
+              type="url"
+              required
+              pattern="https://.*"
+              value={newUrl}
+              onChange={(e) => setNewUrl(e.target.value)}
+              placeholder="https://www.geogebra.org/"
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+            />
+          </div>
+          <div>
+            <label htmlFor="app-cat" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Category
+            </label>
+            <select
+              id="app-cat"
+              value={newCat}
+              onChange={(e) => setNewCat(e.target.value as AppCategory)}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+            >
+              {CATEGORIES.filter((c) => c !== 'All').map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="app-desc" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Short description
+            </label>
+            <input
+              id="app-desc"
+              value={newDesc}
+              onChange={(e) => setNewDesc(e.target.value)}
+              placeholder="Interactive geometry and algebra"
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+            />
+          </div>
+          <div className="sm:col-span-2 lg:col-span-4 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#3B5BDB] text-white hover:bg-[#324FC4] cursor-pointer"
+            >
+              Save app
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Search + Category filter */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 self-start">
+          {CATEGORIES.map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => setCategory(c)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                category === c
+                  ? 'bg-white dark:bg-[#131C31] text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {c}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative w-full md:w-72">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search apps, robotics, coding…"
+            aria-label="Search STEAM apps"
+            className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131C31] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40"
+          />
+        </div>
+      </div>
+
+      {/* App grid */}
+      {filtered.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-10 text-center">
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            No STEAM tools match "{query}".
+          </p>
+        </div>
+      ) : (
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {filtered.map((app) => {
+            const adminUrl = resolveAdminUrl(app);
+            return (
+              <article
+                key={app.id}
+                className={`rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 flex flex-col justify-between transition-colors hover:border-slate-300 dark:hover:border-slate-700 ${
+                  !app.enabled ? 'opacity-60' : ''
+                }`}
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <span
+                      className="w-10 h-10 rounded-lg inline-flex items-center justify-center text-white shrink-0"
+                      style={{ backgroundColor: app.accentColor }}
+                    >
+                      {renderAppIcon(app.iconKey)}
+                    </span>
+                    <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {app.launchCount.toLocaleString()} launches
+                    </span>
+                  </div>
+                  <h2 className="mt-4 text-base font-bold text-slate-900 dark:text-slate-100">
+                    {app.name}
+                  </h2>
+                  <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    {app.category} · {app.enabled ? 'Enabled' : 'Disabled'}
+                  </div>
+                  <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {app.description}
+                  </p>
+                  {canAdmin && adminUrl && (
+                    <p
+                      title={adminUrl}
+                      className="mt-2.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate"
+                    >
+                      {adminUrl}
+                    </p>
+                  )}
+                </div>
+
+                <div className="mt-5 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleOpen(app)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3 py-2 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                    Launch in app
+                  </button>
+                  {canAdmin && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onToggleApp(app.id)}
+                        aria-label={`${app.enabled ? 'Disable' : 'Enable'} ${app.name}`}
+                        title={app.enabled ? 'Disable app' : 'Enable app'}
+                        className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Power className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteApp(app.id)}
+                        aria-label={`Delete ${app.name}`}
+                        title="Delete app"
+                        className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Embedded in-app workspace viewer (external links strictly hidden from non-admins) */}
+      {launchedApp && (
+        <div
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 ${
+            isFullscreen ? 'p-0' : 'p-2 sm:p-5'
+          }`}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="launch-workspace-title"
+        >
+          <div
+            className={`flex flex-col w-full bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-700 overflow-hidden shadow-2xl ${
+              isFullscreen ? 'h-full rounded-none border-0' : 'h-[92vh] max-w-[1440px] rounded-xl'
+            }`}
+          >
+            {/* Workspace top bar */}
+            <header className="shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31]">
+              <div className="flex items-center gap-3 min-w-0">
+                <span
+                  className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-white shrink-0"
+                  style={{ backgroundColor: launchedApp.accentColor }}
+                >
+                  {renderAppIcon(launchedApp.iconKey)}
+                </span>
+                <div className="min-w-0">
+                  <h2
+                    id="launch-workspace-title"
+                    className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate"
+                  >
+                    {launchedApp.name}
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {launchedApp.category} · SteamHub workspace
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFrameLoading(true);
+                    setFrameReloadKey((k) => k + 1);
+                  }}
+                  aria-label="Reload workspace"
+                  title="Reload"
+                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <RotateCw className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsFullscreen((prev) => !prev)}
+                  aria-label={isFullscreen ? 'Exit fullscreen' : 'Expand fullscreen'}
+                  title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLaunchedApp(null);
+                    setIsFullscreen(false);
+                  }}
+                  aria-label="Close workspace"
+                  title="Close (Esc)"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                  <span className="hidden sm:inline">Close</span>
+                </button>
+              </div>
+            </header>
+
+            {/* Admin-only source link bar — never rendered for non-admin roles */}
+            {canAdmin && (
+              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-xs">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <Lock className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true" />
+                  <span className="font-semibold text-slate-600 dark:text-slate-400 shrink-0">
+                    Admin link:
+                  </span>
+                  {launchedAdminUrl ? (
+                    <span className="font-mono text-slate-800 dark:text-slate-200 truncate select-all">
+                      {launchedAdminUrl}
+                    </span>
+                  ) : (
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Sign in with an administrator account to reveal the source URL.
+                    </span>
+                  )}
+                </div>
+
+                {launchedAdminUrl && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyUrl(launchedApp)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131C31] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      {copiedId === launchedApp.id ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy
+                        </>
+                      )}
+                    </button>
+                    <a
+                      href={launchedAdminUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#3B5BDB] hover:bg-[#324FC4] text-white font-semibold"
+                    >
+                      Open external
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    </a>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Embedded app viewport */}
+            <div className="relative flex-1 bg-slate-100 dark:bg-[#0B1120] overflow-hidden">
+              {launchedApp.framePolicy === 'builtin' ? (
+                launchedApp.id === 'typing' ? (
+                  <TypingTrainerWorkspace key={`typing-${frameReloadKey}`} />
+                ) : (
+                  <DesignStudioWorkspace key={`design-${frameReloadKey}`} />
+                )
+              ) : (
+                <>
+                  {frameLoading && (
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#F6F7FA]/85 dark:bg-[#0B1120]/85 z-10">
+                      <div className="text-center">
+                        <div className="w-7 h-7 mx-auto rounded-full border-2 border-[#3B5BDB] border-t-transparent animate-spin" />
+                        <p className="mt-2.5 text-xs font-medium text-slate-600 dark:text-slate-400">
+                          Loading {launchedApp.name} inside SteamHub…
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                  <iframe
+                    key={launchedFrameSrc}
+                    src={launchedFrameSrc}
+                    title={launchedApp.name}
+                    onLoad={() => setFrameLoading(false)}
+                    referrerPolicy="no-referrer"
+                    {...(launchedApp.framePolicy === 'restricted'
+                      ? {}
+                      : {
+                          sandbox:
+                            'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals',
+                        })}
+                    allow="fullscreen; clipboard-read; clipboard-write"
+                    className="w-full h-full border-0 bg-white dark:bg-[#0B1120]"
+                  />
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
