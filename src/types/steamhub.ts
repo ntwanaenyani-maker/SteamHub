@@ -5,7 +5,8 @@ export type RoleKey =
   | 'teacher'
   | 'learner'
   | 'parent'
-  | 'billing_officer';
+  | 'billing_officer'
+  | 'driver';
 
 export type NavSection =
   | 'home'
@@ -205,6 +206,10 @@ export interface InvoiceRecord {
   status: 'paid' | 'pending' | 'overdue';
   dueDate: string;
   paidAt?: string;
+  category?: 'tuition' | 'transport';
+  farePlanId?: string;
+  issuedBy?: string;
+  notes?: string;
 }
 
 export interface MeetingRecord {
@@ -1072,6 +1077,9 @@ export interface AppStateData {
   offlineQueue: OfflineQueueItem[];
   transportStudents?: TransportStudentRecord[];
   absenceRequests?: TransportAbsenceRequest[];
+  transportFares?: TransportFarePlan[];
+  transportSignups?: TransportSignupRequest[];
+  transportTrafficAlerts?: TransportTrafficAlert[];
   chatFlags?: ChatFlagRecord[];
   onboardingProgress?: Record<string, Record<string, boolean>>;
   siteConfig: PlatformSettings;
@@ -1080,17 +1088,66 @@ export interface AppStateData {
 export interface TransportStudentRecord {
   id: string;
   learnerId?: string;
+  parentId?: string;
+  parentName?: string;
   name: string;
   grade: string;
   address: string;
   lat: number;
   lng: number;
   branchId?: string;
+  assignedDriverId?: string;
+  farePlanId?: string;
+  billingStatus?: 'paid' | 'pending' | 'overdue';
   avatarEmoji?: string;
   avatarUrl?: string;
   status: 'created' | 'collected' | 'not_collected' | 'dropped_off' | 'absent';
   lastUpdatedAt?: string;
   geofenceAlerted?: boolean;
+}
+
+export interface TransportFarePlan {
+  id: string;
+  name: string;
+  routeName: string;
+  tripType: 'one_way' | 'round_trip' | 'per_day';
+  monthlyFeeZar: number;
+  termFeeZar: number;
+  effectiveDate: string;
+  notes?: string;
+  active: boolean;
+  updatedAt: string;
+}
+
+export interface TransportSignupRequest {
+  id: string;
+  learnerId?: string;
+  learnerName: string;
+  grade: string;
+  parentId?: string;
+  parentName: string;
+  pickupAddress: string;
+  preferredPlanId?: string;
+  preferredRouteName?: string;
+  notes?: string;
+  status: 'pending' | 'approved' | 'declined';
+  createdAt: string;
+}
+
+export interface TransportTrafficAlert {
+  id: string;
+  kind: 'traffic' | 'accident' | 'roadwork' | 'closure' | 'better_route';
+  severity: 'low' | 'moderate' | 'high';
+  title: string;
+  roadName: string;
+  lat: number;
+  lng: number;
+  delayMinutes: number;
+  alternateRouteSummary: string;
+  source: 'driver_report' | 'school_dispatch' | 'live_traffic';
+  status: 'active' | 'resolved';
+  reportedBy: string;
+  createdAt: string;
 }
 
 export interface TransportAbsenceRequest {

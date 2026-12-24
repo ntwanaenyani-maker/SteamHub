@@ -8,6 +8,7 @@ export const ROLE_LABELS: Record<RoleKey, string> = {
   learner: 'Learner',
   parent: 'Parent',
   billing_officer: 'Billing Officer',
+  driver: 'Bus Driver',
 };
 
 export const ROLE_SHORT_LABELS: Record<RoleKey, string> = {
@@ -18,6 +19,7 @@ export const ROLE_SHORT_LABELS: Record<RoleKey, string> = {
   learner: 'Learner',
   parent: 'Parent',
   billing_officer: 'Billing',
+  driver: 'Driver',
 };
 
 export const ROLE_PERMISSIONS: Record<RoleKey, string[]> = {
@@ -75,6 +77,18 @@ export const ROLE_PERMISSIONS: Record<RoleKey, string[]> = {
     'billing:read',
     'billing:write',
     'reports:read:finance',
+  ],
+  driver: [
+    'transport:read',
+    'transport:write',
+    'transport:billing',
+    'transport:fares',
+    'transport:alerts',
+    'billing:read',
+    'billing:write',
+    'messages:assigned',
+    'notifications:send',
+    'profile:read:self',
   ],
 };
 
@@ -247,6 +261,15 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
     'overview',
     'pages',
     'custom_module',
+    'billing',
+    'messages',
+    'notifications',
+    'profile',
+  ],
+  driver: [
+    'home',
+    'overview',
+    'transport_tracker',
     'billing',
     'messages',
     'notifications',

@@ -457,7 +457,7 @@ export function createDefaultSiteConfig(): PlatformSettings {
       videosCtaLabel: 'Open content library',
       stats: [
         { label: 'Curated STEAM apps', value: '14' },
-        { label: 'Scoped RBAC roles', value: '7' },
+        { label: 'Scoped RBAC roles', value: '8' },
         { label: 'Protected video lessons', value: '2' },
         { label: 'Regional hubs', value: '4' },
       ],

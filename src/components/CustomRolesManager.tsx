@@ -30,6 +30,7 @@ const BASE_ROLE_OPTIONS: Exclude<RoleKey, 'super_admin'>[] = [
   'admin',
   'regional_manager',
   'billing_officer',
+  'driver',
   'learner',
   'parent',
 ];

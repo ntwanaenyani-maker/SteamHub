@@ -55,6 +55,7 @@ const NON_ADMIN_ALLOWED_PREVIEW_ROLES = new Set<RoleKey>([
   'teacher',
   'regional_manager',
   'billing_officer',
+  'driver',
 ]);
 
 export const ROLE_ASSISTANT_POLICIES: Record<RoleKey, RoleAssistantPolicy> = {
@@ -180,6 +181,33 @@ export const ROLE_ASSISTANT_POLICIES: Record<RoleKey, RoleAssistantPolicy> = {
       'How do I mark a pending invoice as paid?',
       'Where do I send a message about an overdue account?',
       'How do I turn on push notifications?',
+    ],
+    canRevealHubUrls: false,
+    blockedRules: [SECRETS_RULE, URL_LEAK_RULE, ADMIN_ONLY_RULE, STAFF_CONTENT_ADMIN_RULE],
+  },
+
+  driver: {
+    role: 'driver',
+    label: 'Bus Driver',
+    scopeSummary:
+      'Loctransie live routes, student pickup manifest, transport invoices, bus fare pricing, sign-up requests, traffic alerts, and school/parent updates.',
+    allowedTopics: [
+      'Managing assigned transport students, live pickup/drop-off status, and viewing sick/absent learners',
+      'Creating and tracking transport invoices, marking payments paid, and updating monthly/term bus fares',
+      'Approving or declining student transport sign-up requests',
+      'Checking live Google Maps traffic, accident/roadwork alerts, finding alternate routes, and reading school or parent updates',
+    ],
+    forbiddenTopics: [
+      'External URLs for Innovator Hub tools',
+      'Admin Analytics, user management, RBAC permissions, audit logs, or active session revocation',
+      'Publishing/editing lessons, grading quizzes, or approving teacher meetings',
+      'Passwords, API keys, or internal server configuration',
+    ],
+    starterPrompts: [
+      'How do I check live traffic and find a better route?',
+      'How do I send a transport invoice or update bus fares?',
+      'How do I approve a new student transport sign-up?',
+      'Where do I see updates from school and parents?',
     ],
     canRevealHubUrls: false,
     blockedRules: [SECRETS_RULE, URL_LEAK_RULE, ADMIN_ONLY_RULE, STAFF_CONTENT_ADMIN_RULE],

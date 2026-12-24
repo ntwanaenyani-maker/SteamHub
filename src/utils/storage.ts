@@ -41,8 +41,13 @@ export function loadWorkspaceState(): AppStateData {
       return [...hydrated, ...missingDefaults];
     })();
 
+    const loadedUsers = Array.isArray(parsed.users) && parsed.users.length ? parsed.users : seed.users;
+    const mergedUsers = loadedUsers.some((u) => u.role === 'driver')
+      ? loadedUsers
+      : [...loadedUsers, ...seed.users.filter((u) => u.role === 'driver')];
+
     return {
-      users: Array.isArray(parsed.users) && parsed.users.length ? parsed.users : seed.users,
+      users: mergedUsers,
       schools: Array.isArray(parsed.schools) && parsed.schools.length ? parsed.schools : seed.schools,
       branches: Array.isArray(parsed.branches) && parsed.branches.length ? parsed.branches : seed.branches,
       apps: Array.isArray(parsed.apps) && parsed.apps.length ? parsed.apps : seed.apps,
@@ -96,6 +101,18 @@ export function loadWorkspaceState(): AppStateData {
       offlineQueue: Array.isArray(parsed.offlineQueue) ? parsed.offlineQueue : [],
       transportStudents: Array.isArray(parsed.transportStudents) ? parsed.transportStudents : undefined,
       absenceRequests: Array.isArray(parsed.absenceRequests) ? parsed.absenceRequests : [],
+      transportFares:
+        Array.isArray(parsed.transportFares) && parsed.transportFares.length > 0
+          ? parsed.transportFares
+          : seed.transportFares,
+      transportSignups:
+        Array.isArray(parsed.transportSignups) && parsed.transportSignups.length > 0
+          ? parsed.transportSignups
+          : seed.transportSignups,
+      transportTrafficAlerts:
+        Array.isArray(parsed.transportTrafficAlerts) && parsed.transportTrafficAlerts.length > 0
+          ? parsed.transportTrafficAlerts
+          : seed.transportTrafficAlerts,
       chatFlags: Array.isArray(parsed.chatFlags) ? parsed.chatFlags : [],
       onboardingProgress:
         parsed.onboardingProgress && typeof parsed.onboardingProgress === 'object'

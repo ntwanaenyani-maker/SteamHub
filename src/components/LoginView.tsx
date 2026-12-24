@@ -61,6 +61,7 @@ const ROLE_OPTIONS: { role: RoleKey; hint: string; demoUser: string }[] = [
   { role: 'learner', hint: 'Innovator Hub apps, lessons, streaks & leaderboard', demoUser: 'ava.mokoena' },
   { role: 'parent', hint: 'Linked child progress, meetings & billing', demoUser: 'parent.mokoena' },
   { role: 'billing_officer', hint: 'Invoices, tuition payments & finance reports', demoUser: 'finance.naidoo' },
+  { role: 'driver', hint: 'Bus routes, student clients, invoices, fares & live traffic', demoUser: 'driver.sipho' },
 ];
 
 export const LoginView: React.FC<LoginViewProps> = ({

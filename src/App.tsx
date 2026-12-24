@@ -1958,8 +1958,38 @@ function SteamHubApp() {
               allUsers={data.users}
               students={data.transportStudents && data.transportStudents.length > 0 ? data.transportStudents : DEFAULT_TRANSPORT_STUDENTS}
               absenceRequests={data.absenceRequests || []}
+              invoices={data.invoices}
+              fares={data.transportFares || []}
+              signups={data.transportSignups || []}
+              trafficAlerts={data.transportTrafficAlerts || []}
+              notifications={data.notifications}
               onChangeStudents={(nextStudents) => {
                 setData((prev) => ({ ...prev, transportStudents: nextStudents }));
+              }}
+              onChangeFares={(nextFares) => {
+                setData((prev) => ({ ...prev, transportFares: nextFares }));
+                appendAudit('Updated bus fares', 'Loctransie Transport', `${nextFares.length} active fare plans`);
+              }}
+              onChangeSignups={(nextSignups) => {
+                setData((prev) => ({ ...prev, transportSignups: nextSignups }));
+              }}
+              onChangeTrafficAlerts={(nextAlerts) => {
+                setData((prev) => ({ ...prev, transportTrafficAlerts: nextAlerts }));
+              }}
+              onCreateInvoice={(newInv) => {
+                setData((prev) => ({ ...prev, invoices: [newInv, ...prev.invoices] }));
+                appendAudit('Created transport invoice', newInv.learnerName, `${newInv.courseName} (${newInv.amountZar} ZAR)`);
+              }}
+              onMarkInvoicePaid={(invoiceId) => {
+                setData((prev) => ({
+                  ...prev,
+                  invoices: prev.invoices.map((inv) =>
+                    inv.id === invoiceId
+                      ? { ...inv, status: 'paid' as const, paidAt: new Date().toISOString().slice(0, 10) }
+                      : inv
+                  ),
+                }));
+                appendAudit('Marked invoice paid', invoiceId, 'Transport payment confirmed');
               }}
               onSubmitAbsence={(req) => {
                 const newReq = {
@@ -1995,6 +2025,12 @@ function SteamHubApp() {
                 appendNotification(
                   `Bus manifest update: ${req.learnerName} absent`,
                   `Skip pickup on ${req.date} — ${req.reason}.`,
+                  'driver',
+                  'warning'
+                );
+                appendNotification(
+                  `Bus manifest update: ${req.learnerName} absent`,
+                  `Skip pickup on ${req.date} — ${req.reason}.`,
                   'admin',
                   'warning'
                 );
@@ -2012,6 +2048,10 @@ function SteamHubApp() {
               }}
               onDispatchAlert={(title, body, severity = 'info') => {
                 appendNotification(title, body, 'parent', severity);
+                showToast(title);
+              }}
+              onDispatchRoleAlert={(title, body, targetRole, severity = 'info') => {
+                appendNotification(title, body, targetRole, severity);
                 showToast(title);
               }}
               onFlagChatPii={(recipientName, reasons, snippet) => {

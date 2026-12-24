@@ -89,7 +89,7 @@ export function getEffectiveChatRoleCategory(
   overrideRole: RoleKey,
   customRoles?: CustomRoleDefinition[],
   activeCustomRoleId?: string | null
-): 'admin' | 'educator' | 'learner' | 'parent' | 'billing' {
+): 'admin' | 'educator' | 'learner' | 'parent' | 'billing' | 'driver' {
   if (isAdminRole(overrideRole) || overrideRole === 'regional_manager') {
     return 'admin';
   }
@@ -105,6 +105,7 @@ export function getEffectiveChatRoleCategory(
   if (overrideRole === 'teacher') return 'educator';
   if (overrideRole === 'parent') return 'parent';
   if (overrideRole === 'billing_officer') return 'billing';
+  if (overrideRole === 'driver') return 'driver';
   return 'learner';
 }
 
@@ -249,6 +250,9 @@ export function getAllowedChatPeers(params: {
       if (candCat === 'parent') {
         return getLinkedLearnerIds(candidate).some((lid) => actorEducatorLearnerIds.has(lid));
       }
+      if (candCat === 'driver') {
+        return true;
+      }
       return false;
     }
 
@@ -272,7 +276,7 @@ export function getAllowedChatPeers(params: {
         const eduLearners = getEducatorLearnerIds(candidate);
         return [...actorDirectLinkedIds].some((lid) => eduLearners.has(lid));
       }
-      if (candCat === 'billing') {
+      if (candCat === 'billing' || candCat === 'driver') {
         return true;
       }
       return false;
@@ -280,6 +284,10 @@ export function getAllowedChatPeers(params: {
 
     if (actorCat === 'billing') {
       return candCat === 'parent' || (candCat as string) === 'admin' || candCat === 'educator';
+    }
+
+    if (actorCat === 'driver') {
+      return candCat === 'parent' || candCat === 'educator' || candCat === 'billing' || (candCat as string) === 'admin';
     }
 
     return false;

@@ -38,6 +38,7 @@ import {
   getOnboardingChecklistForRole,
   getUpcomingDeadlines,
 } from '../utils/freeTierFeatures';
+import { DEFAULT_TRANSPORT_STUDENTS } from './LoctransieTransportView';
 
 interface OverviewViewProps {
   data: AppStateData;
@@ -218,6 +219,23 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         },
       ];
     }
+    if (effectiveRole === 'driver') {
+      const transportStudents =
+        data.transportStudents && data.transportStudents.length > 0
+          ? data.transportStudents
+          : DEFAULT_TRANSPORT_STUDENTS;
+      const pendingSignups = (data.transportSignups || []).filter((s) => s.status === 'pending').length;
+      const activeTraffic = (data.transportTrafficAlerts || []).filter((a) => a.status === 'active').length;
+      const transportPaid = data.invoices
+        .filter((i) => (i.category === 'transport' || i.courseName.toLowerCase().includes('transport')) && i.status === 'paid')
+        .reduce((sum, i) => sum + i.amountZar, 0);
+      return [
+        { label: 'Assigned students', value: String(transportStudents.length), note: `${transportStudents.filter((s) => s.status === 'absent').length} sick/absent` },
+        { label: 'Pending sign-ups', value: String(pendingSignups), note: 'Awaiting approval' },
+        { label: 'Active road alerts', value: String(activeTraffic), note: 'Traffic & incidents' },
+        { label: 'Fares collected', value: formatZar(transportPaid), note: 'Transport invoices' },
+      ];
+    }
     // Learner default
     return [
       { label: 'My STEAM apps', value: String(data.apps.filter((a) => a.enabled).length), note: 'Ready to launch' },
@@ -241,6 +259,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     ? { label: 'Open full analytics', target: 'analytics' }
     : effectiveRole === 'billing_officer'
     ? { label: 'Manage invoices', target: 'billing' }
+    : effectiveRole === 'driver'
+    ? { label: 'Open driver console', target: 'transport_tracker' }
     : effectiveRole === 'learner'
     ? { label: 'Launch Innovator Hub', target: 'hub' }
     : { label: 'Open content library', target: 'content' };
@@ -688,6 +708,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     { label: 'Lessons & Quizzes', target: 'content' as NavSection },
                     { label: 'Team Projects', target: 'groups' as NavSection },
                     { label: 'Leaderboard', target: 'leaderboard' as NavSection },
+                  ]
+                : effectiveRole === 'driver'
+                ? [
+                    { label: 'Live Map & Manifest', target: 'transport_tracker' as NavSection },
+                    { label: 'Transport Billing', target: 'billing' as NavSection },
+                    { label: 'Parent Messages', target: 'messages' as NavSection },
+                    { label: 'My Profile', target: 'profile' as NavSection },
                   ]
                 : [
                     { label: 'Content Library', target: 'content' as NavSection },

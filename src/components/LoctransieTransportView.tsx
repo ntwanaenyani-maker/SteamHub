@@ -18,12 +18,23 @@ import {
   LocateFixed,
   Home,
   X,
+  Receipt,
+  Tag,
+  UserPlus,
+  TrafficCone,
+  Route,
+  Bell,
 } from 'lucide-react';
 import type {
+  InvoiceRecord,
+  NotificationItem,
   RoleKey,
   SchoolOrganization,
   TransportAbsenceRequest,
+  TransportFarePlan,
+  TransportSignupRequest,
   TransportStudentRecord,
+  TransportTrafficAlert,
   UserRecord,
 } from '../types/steamhub';
 import { getLinkedLearnerIds, isAdminRole } from '../utils/rbac';
@@ -33,6 +44,9 @@ import {
   getStudentInitials,
   shouldShowStudentAvatarOnMap,
 } from '../utils/freeTierFeatures';
+import type { ComputedRouteOption } from '../utils/driverTransport';
+import { DriverOperationsPanel, type DriverPanelTab } from './DriverOperationsPanel';
+import { AlternativeRoutesOverlay, TrafficLayerOverlay } from './MapTrafficAndRoutes';
 
 const AVATAR_EMOJIS = ['👧', '👦', '🧑', '👩', '🌟', '🚀', '🤖', '🎒'];
 
@@ -51,10 +65,26 @@ interface LoctransieTransportViewProps {
   allUsers?: UserRecord[];
   students?: TransportStudentRecord[];
   absenceRequests?: TransportAbsenceRequest[];
+  invoices?: InvoiceRecord[];
+  fares?: TransportFarePlan[];
+  signups?: TransportSignupRequest[];
+  trafficAlerts?: TransportTrafficAlert[];
+  notifications?: NotificationItem[];
   onChangeStudents?: (next: TransportStudentRecord[]) => void;
+  onChangeFares?: (next: TransportFarePlan[]) => void;
+  onChangeSignups?: (next: TransportSignupRequest[]) => void;
+  onChangeTrafficAlerts?: (next: TransportTrafficAlert[]) => void;
+  onCreateInvoice?: (invoice: InvoiceRecord) => void;
+  onMarkInvoicePaid?: (invoiceId: string) => void;
   onSubmitAbsence?: (request: Omit<TransportAbsenceRequest, 'id' | 'status' | 'createdAt'>) => void;
   onAcknowledgeAbsence?: (absenceId: string) => void;
   onDispatchAlert?: (title: string, body: string, severity?: 'info' | 'success' | 'warning') => void;
+  onDispatchRoleAlert?: (
+    title: string,
+    body: string,
+    targetRole: 'all' | RoleKey,
+    severity?: 'info' | 'success' | 'warning'
+  ) => void;
   onFlagChatPii?: (recipientName: string, reasons: string[], snippet: string) => void;
 }
 
@@ -65,15 +95,43 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
   allUsers = [],
   students: externalStudents,
   absenceRequests: externalAbsences,
+  invoices: externalInvoices = [],
+  fares: externalFares = [],
+  signups: externalSignups = [],
+  trafficAlerts: externalTrafficAlerts = [],
+  notifications = [],
   onChangeStudents,
+  onChangeFares,
+  onChangeSignups,
+  onChangeTrafficAlerts,
+  onCreateInvoice,
+  onMarkInvoicePaid,
   onSubmitAbsence,
   onAcknowledgeAbsence,
   onDispatchAlert,
+  onDispatchRoleAlert,
   onFlagChatPii,
 }) => {
   const actorRole: RoleKey = effectiveRole || activeUser?.role || 'learner';
-  const canAdmin = isAdminRole(actorRole);
+  const canAdmin = isAdminRole(actorRole) || actorRole === 'driver';
   const isParent = actorRole === 'parent';
+
+  const [activeTab, setActiveTab] = useState<'map' | DriverPanelTab>('map');
+  const [showLiveTraffic, setShowLiveTraffic] = useState(true);
+  const [showAltRoutes, setShowAltRoutes] = useState(false);
+  const [routeOptions, setRouteOptions] = useState<ComputedRouteOption[]>([]);
+  const [routeError, setRouteError] = useState<string | null>(null);
+  const [selectedRouteIndex, setSelectedRouteIndex] = useState(0);
+
+  const [localFares, setLocalFares] = useState<TransportFarePlan[]>(externalFares);
+  const [localSignups, setLocalSignups] = useState<TransportSignupRequest[]>(externalSignups);
+  const [localTrafficAlerts, setLocalTrafficAlerts] = useState<TransportTrafficAlert[]>(externalTrafficAlerts);
+  const [localInvoices, setLocalInvoices] = useState<InvoiceRecord[]>(externalInvoices);
+
+  const fares = onChangeFares ? externalFares : localFares;
+  const signups = onChangeSignups ? externalSignups : localSignups;
+  const trafficAlerts = onChangeTrafficAlerts ? externalTrafficAlerts : localTrafficAlerts;
+  const invoices = onCreateInvoice ? externalInvoices : localInvoices;
 
   const [localStudents, setLocalStudents] = useState<TransportStudentRecord[]>(
     externalStudents && externalStudents.length > 0 ? externalStudents : DEFAULT_TRANSPORT_STUDENTS
@@ -418,13 +476,13 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
             Live Google Maps telemetry, browser Driver Mobile GPS mode, free Haversine proximity alerts, and parent absence routing for {activeSchool?.name || 'SteamHub'}.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
           {canAdmin && (
             <>
               <button
                 type="button"
                 onClick={() => setDriverMobileMode((p) => !p)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer ${
                   driverMobileMode
                     ? 'border-[#3B5BDB] bg-[#3B5BDB] text-white'
                     : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131C31] text-slate-800 dark:text-slate-200'
@@ -436,7 +494,7 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
               <button
                 type="button"
                 onClick={() => setShowAddStudent(!showAddStudent)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3.5 py-2 text-xs font-semibold cursor-pointer shadow-xs"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3.5 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer shadow-xs"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 Add Student
@@ -446,7 +504,7 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
           <button
             type="button"
             onClick={handleTriggerBreakdown}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-3.5 py-2 text-xs font-semibold cursor-pointer shadow-xs"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-3.5 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer shadow-xs"
           >
             <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
             {breakdownAlerted ? 'Emergency Sent' : 'Report Breakdown'}
@@ -463,6 +521,112 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
           <button type="button" onClick={() => setNotice(null)} className="text-xs underline cursor-pointer shrink-0">Dismiss</button>
         </div>
       )}
+
+      {/* Workspace Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-2" role="tablist" aria-label="Loctransie sections">
+        {[
+          { id: 'map' as const, label: 'Live Map & Manifest', icon: Navigation, badge: 0 },
+          ...(canAdmin
+            ? [{ id: 'clients' as const, label: 'Clients & Invoices', icon: Receipt, badge: 0 }]
+            : []),
+          { id: 'fares' as const, label: 'Bus Fares & Pricing', icon: Tag, badge: 0 },
+          {
+            id: 'signups' as const,
+            label: canAdmin ? 'Transport Sign-Ups' : 'Sign Up for Bus',
+            icon: UserPlus,
+            badge: signups.filter((s) => s.status === 'pending').length,
+          },
+          {
+            id: 'updates' as const,
+            label: 'Traffic & Updates',
+            icon: Bell,
+            badge: trafficAlerts.filter((a) => a.status === 'active').length,
+          },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-[#3B5BDB] text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+              {tab.label}
+              {tab.badge > 0 && (
+                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${
+                  active ? 'bg-white/25 text-white' : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                }`}>
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab !== 'map' ? (
+        <DriverOperationsPanel
+          activeTab={activeTab}
+          activeUser={activeUser}
+          actorRole={actorRole}
+          canOperate={canAdmin}
+          allUsers={allUsers}
+          students={students}
+          invoices={invoices}
+          fares={fares}
+          signups={signups}
+          trafficAlerts={trafficAlerts}
+          absenceRequests={absenceRequests}
+          notifications={notifications}
+          onChangeStudents={(next) => {
+            setLocalStudents(next);
+            onChangeStudents?.(next);
+          }}
+          onChangeFares={(next) => {
+            setLocalFares(next);
+            onChangeFares?.(next);
+          }}
+          onChangeSignups={(next) => {
+            setLocalSignups(next);
+            onChangeSignups?.(next);
+          }}
+          onChangeTrafficAlerts={(next) => {
+            setLocalTrafficAlerts(next);
+            onChangeTrafficAlerts?.(next);
+          }}
+          onCreateInvoice={(inv) => {
+            if (onCreateInvoice) onCreateInvoice(inv);
+            else setLocalInvoices((prev) => [inv, ...prev]);
+          }}
+          onMarkInvoicePaid={(id) => {
+            if (onMarkInvoicePaid) onMarkInvoicePaid(id);
+            else
+              setLocalInvoices((prev) =>
+                prev.map((i) => (i.id === id ? { ...i, status: 'paid', paidAt: new Date().toISOString().slice(0, 10) } : i))
+              );
+          }}
+          onDispatchRoleAlert={(title, body, targetRole, severity) => {
+            if (onDispatchRoleAlert) onDispatchRoleAlert(title, body, targetRole, severity);
+            else onDispatchAlert?.(title, body, severity);
+          }}
+          onFocusAlertOnMap={(alert) => {
+            setActiveTab('map');
+            setDriverPos({ lat: alert.lat, lng: alert.lng });
+            setGpsStatusNote(`Viewing alert: ${alert.roadName}`);
+            setNotice(`${alert.title} — ${alert.alternateRouteSummary}`);
+          }}
+          onNotifyBanner={(msg) => setNotice(msg)}
+        />
+      ) : (
+        <>
 
       {/* Geofence Approaching Alert Strip (Free Haversine distance) */}
       {approaching.length > 0 && (
@@ -765,6 +929,33 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
               Live Google Maps GPS Tracker (Bus #3 &amp; Student Stops)
             </h2>
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowLiveTraffic((p) => !p)}
+                className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer flex items-center gap-1 ${
+                  showLiveTraffic
+                    ? 'border-amber-400 bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <TrafficCone className="w-3 h-3" aria-hidden="true" />
+                {showLiveTraffic ? 'Traffic On' : 'Traffic Off'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAltRoutes((p) => !p);
+                  setRouteError(null);
+                }}
+                className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer flex items-center gap-1 ${
+                  showAltRoutes
+                    ? 'border-emerald-500 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <Route className="w-3 h-3" aria-hidden="true" />
+                {showAltRoutes ? 'Hide Routes' : 'Find Better Route'}
+              </button>
               {canAdmin && (
                 <>
                   <button
@@ -797,6 +988,44 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
             </div>
           </div>
 
+          {showAltRoutes && (
+            <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/20 p-3 text-xs space-y-2">
+              {routeError ? (
+                <div className="text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2">
+                  <span>{routeError}</span>
+                  <button type="button" onClick={() => setActiveTab('updates')} className="underline font-semibold cursor-pointer shrink-0">
+                    Open Incident Detours
+                  </button>
+                </div>
+              ) : routeOptions.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {routeOptions.map((opt) => (
+                    <button
+                      key={opt.index}
+                      type="button"
+                      onClick={() => setSelectedRouteIndex(opt.index)}
+                      className={`rounded-lg border px-3 py-1.5 text-left cursor-pointer ${
+                        selectedRouteIndex === opt.index
+                          ? 'border-emerald-600 bg-emerald-600 text-white'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <div className="font-bold">
+                        {opt.label} {opt.isFastest ? '· Fastest' : ''}
+                      </div>
+                      <div className="text-[11px] opacity-90">
+                        {opt.durationMinutes} min · {opt.distanceKm} km
+                        {opt.savingsMinutesVsFirst > 0 ? ` (saves ${opt.savingsMinutesVsFirst} min)` : ''}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-slate-600 dark:text-slate-300">Calculating traffic-aware alternate routes…</div>
+              )}
+            </div>
+          )}
+
           <div className="relative w-full h-[450px] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700">
             {apiKey ? (
               <APIProvider apiKey={apiKey}>
@@ -807,9 +1036,48 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
                   internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
                   className="w-full h-full"
                 >
+                  <TrafficLayerOverlay enabled={showLiveTraffic} />
+                  {(() => {
+                    const nextStop =
+                      students.find((s) => s.status === 'not_collected' || s.status === 'created') ||
+                      students[0];
+                    if (!nextStop) return null;
+                    return (
+                      <AlternativeRoutesOverlay
+                        active={showAltRoutes}
+                        origin={driverPos}
+                        destination={{ lat: nextStop.lat, lng: nextStop.lng }}
+                        selectedRouteIndex={selectedRouteIndex}
+                        onRoutesComputed={(opts, err) => {
+                          setRouteOptions(opts);
+                          setRouteError(err);
+                          const fastest = opts.find((o) => o.isFastest);
+                          if (fastest) setSelectedRouteIndex(fastest.index);
+                        }}
+                      />
+                    );
+                  })()}
                   <AdvancedMarker position={driverPos} title="Bus #3 (Driver Live GPS)">
                     <Pin background="#2563EB" glyphColor="#FFFFFF" borderColor="#1E40AF" />
                   </AdvancedMarker>
+                  {trafficAlerts
+                    .filter((a) => a.status === 'active' && a.kind !== 'better_route')
+                    .map((alert) => (
+                      <AdvancedMarker
+                        key={alert.id}
+                        position={{ lat: alert.lat, lng: alert.lng }}
+                        title={`${alert.kind.toUpperCase()}: ${alert.title} (${alert.roadName})`}
+                        onClick={() => setNotice(`${alert.title} (${alert.roadName}) — ${alert.alternateRouteSummary}`)}
+                      >
+                        <div className="flex flex-col items-center cursor-pointer">
+                          <div className={`w-7 h-7 rounded-full border-2 border-white shadow-md flex items-center justify-center text-white ${
+                            alert.severity === 'high' ? 'bg-rose-600' : 'bg-amber-500'
+                          }`}>
+                            <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                          </div>
+                        </div>
+                      </AdvancedMarker>
+                    ))}
                   {visibleMapStudents.map((s) => {
                     const meta = statusMeta(s.status);
                     const { avatarUrl, avatarEmoji } = resolveStudentAvatar(s);
@@ -1224,6 +1492,8 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
           </button>
         </form>
       </div>
+        </>
+      )}
     </div>
   );
 };

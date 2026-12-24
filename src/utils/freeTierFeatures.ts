@@ -266,6 +266,14 @@ export function getOnboardingChecklistForRole(role: RoleKey): OnboardingChecklis
       { id: 'tchr-content', label: 'Check upcoming assignment due dates', description: 'Confirm homework and quiz deadlines for your courses.', targetSection: 'content' },
     ];
   }
+  if (role === 'driver') {
+    return [
+      { id: 'drv-gps', label: 'Enable live GPS & check bus stops', description: 'Verify pickup coordinates, student avatars, and geofence proximity alerts.', targetSection: 'transport_tracker' },
+      { id: 'drv-fares', label: 'Publish bus fare plans & pricing', description: 'Set monthly and term transport rates for active routes.', targetSection: 'transport_tracker' },
+      { id: 'drv-traffic', label: 'Review live traffic & school updates', description: 'Check accidents, detours, absence notices, and parent updates before departure.', targetSection: 'transport_tracker' },
+      { id: 'drv-safeguard', label: 'Accept safeguarded chat policy', description: 'Message parents and school staff in-app without sharing personal phone numbers.', targetSection: 'messages' },
+    ];
+  }
   if (role === 'parent') {
     return [
       { id: 'par-profile', label: 'Confirm profile & push alerts', description: 'Keep contact preferences up to date for bus and school alerts.', targetSection: 'profile' },

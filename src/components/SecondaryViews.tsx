@@ -879,8 +879,12 @@ export const BillingView: React.FC<{
   onCreateInvoice: (payload: { learnerName: string; courseName: string; amountZar: number; dueDate: string }) => void;
   onMarkPaid: (invoiceId: string) => void;
 }> = ({ invoices: rawInvoices, effectiveRole, scopedBranchId = 'all', onCreateInvoice, onMarkPaid }) => {
-  const invoices = scopedBranchId === 'all' ? rawInvoices : rawInvoices.filter((i) => (i.branchId || 'br-gn') === scopedBranchId);
-  const canWrite = isAdminRole(effectiveRole) || effectiveRole === 'billing_officer';
+  const roleFilteredInvoices =
+    effectiveRole === 'driver'
+      ? rawInvoices.filter((i) => i.category === 'transport' || i.courseName.toLowerCase().includes('transport'))
+      : rawInvoices;
+  const invoices = scopedBranchId === 'all' ? roleFilteredInvoices : roleFilteredInvoices.filter((i) => (i.branchId || 'br-gn') === scopedBranchId);
+  const canWrite = isAdminRole(effectiveRole) || effectiveRole === 'billing_officer' || effectiveRole === 'driver';
   const [showCreate, setShowCreate] = useState(false);
   const [learnerName, setLearnerName] = useState('');
   const [courseName, setCourseName] = useState<string>(COURSES[0]);

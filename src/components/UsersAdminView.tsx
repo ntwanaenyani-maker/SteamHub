@@ -67,6 +67,7 @@ const ALL_ROLES: RoleKey[] = [
   'learner',
   'parent',
   'billing_officer',
+  'driver',
 ];
 
 const SECTION_LABELS: Record<NavSection, string> = {
