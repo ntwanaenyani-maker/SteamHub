@@ -8,10 +8,13 @@ export type RoleKey =
   | 'billing_officer';
 
 export type NavSection =
+  | 'home'
   | 'overview'
   | 'analytics'
   | 'hub'
   | 'content'
+  | 'pages'
+  | 'forms'
   | 'groups'
   | 'users'
   | 'meetings'
@@ -19,6 +22,7 @@ export type NavSection =
   | 'billing'
   | 'leaderboard'
   | 'notifications'
+  | 'settings'
   | 'audit'
   | 'profile';
 
@@ -30,6 +34,16 @@ export type RegionName =
   | 'All Regions';
 
 export type AppCategory = 'Coding' | 'Robotics' | 'Design' | 'Science' | 'Maths' | 'Skills';
+
+export interface UserAccessPolicy {
+  /** If defined, limits or customizes navigation tabs available to this user profile */
+  allowedSections?: NavSection[];
+  canViewVideos: boolean;
+  canUseAssistant: boolean;
+  canSaveOffline: boolean;
+  canEditProfile: boolean;
+  notes?: string;
+}
 
 export interface UserRecord {
   id: string;
@@ -47,6 +61,7 @@ export interface UserRecord {
   courseIds: string[];
   appIds: string[];
   linkedLearnerIds: string[];
+  accessPolicy?: UserAccessPolicy;
   lastActiveAt: string;
   createdAt: string;
 }
@@ -66,7 +81,7 @@ export interface SteamApp {
   iconKey: string;
 }
 
-export type ContentKind = 'course' | 'lesson' | 'homework' | 'quiz';
+export type ContentKind = 'course' | 'lesson' | 'video' | 'homework' | 'quiz';
 
 export interface QuizQuestion {
   id: string;
@@ -91,6 +106,11 @@ export interface ContentItem {
   completions: number;
   weeklyDelta: number;
   offlineSaved?: boolean;
+  /** Protected streaming video asset ID stored in server media vault */
+  videoId?: string;
+  videoDurationLabel?: string;
+  /** Protected video material cannot be downloaded or cached offline */
+  noDownload?: boolean;
   questions?: QuizQuestion[];
   updatedAt: string;
 }
@@ -219,11 +239,259 @@ export interface OfflineQueueItem {
   createdAt: string;
 }
 
+export type HomePageTheme = 'editorial' | 'midnight';
+
+export interface HomePageSection {
+  id: string;
+  kind: 'highlight' | 'announcement' | 'video_spotlight' | 'callout';
+  title: string;
+  body: string;
+  badge: string;
+  ctaLabel?: string;
+  ctaTarget?: NavSection;
+  visible: boolean;
+}
+
+export interface HomePageConfig {
+  theme: HomePageTheme;
+  eyebrow: string;
+  headline: string;
+  subheadline: string;
+  primaryCtaLabel: string;
+  primaryCtaTarget: NavSection;
+  secondaryCtaLabel: string;
+  secondaryCtaTarget: NavSection;
+  heroImageUrl: string;
+  stats: { label: string; value: string }[];
+  sections: HomePageSection[];
+  footerNote: string;
+  updatedAt: string;
+}
+
+export type CustomPageBlockKind = 'hero' | 'text' | 'callout' | 'faq' | 'links' | 'form';
+
+export interface CustomPageBlockItem {
+  label: string;
+  value: string;
+}
+
+export interface CustomPageBlock {
+  id: string;
+  kind: CustomPageBlockKind;
+  title: string;
+  body: string;
+  items?: CustomPageBlockItem[];
+  formId?: string;
+  ctaLabel?: string;
+  ctaTarget?: string;
+}
+
+export interface CustomPageConfig {
+  id: string;
+  slug: string;
+  title: string;
+  subtitle: string;
+  navLabel: string;
+  published: boolean;
+  showInSidebar: boolean;
+  allowedRoles: 'all' | RoleKey[];
+  blocks: CustomPageBlock[];
+  updatedAt: string;
+}
+
+export type FormFieldType =
+  | 'text'
+  | 'email'
+  | 'phone'
+  | 'textarea'
+  | 'select'
+  | 'checkbox'
+  | 'rating';
+
+export interface FormFieldConfig {
+  id: string;
+  label: string;
+  type: FormFieldType;
+  required: boolean;
+  placeholder?: string;
+  options?: string[];
+}
+
+export interface CustomFormConfig {
+  id: string;
+  title: string;
+  description: string;
+  submitLabel: string;
+  successMessage: string;
+  published: boolean;
+  sendToWhatsApp?: boolean;
+  fields: FormFieldConfig[];
+  updatedAt: string;
+}
+
+export interface FormSubmissionRecord {
+  id: string;
+  formId: string;
+  formTitle: string;
+  submittedBy: string;
+  submittedByRole?: string;
+  answers: Record<string, string | boolean>;
+  createdAt: string;
+}
+
+export interface WhatsAppConfig {
+  enabled: boolean;
+  phoneNumber: string;
+  displayName: string;
+  welcomeMessage: string;
+  prefillTemplate: string;
+  buttonLabel: string;
+  allowedRoles: 'all' | RoleKey[];
+  showOnLoginPage: boolean;
+}
+
+export interface LoginPageConfig {
+  eyebrow: string;
+  title: string;
+  subtitle: string;
+  showcaseHeadline: string;
+  showcaseBody: string;
+  showcaseImageUrl: string;
+  googleButtonLabel: string;
+  showStaffLogin: boolean;
+  showDemoPreview: boolean;
+  noticeBanner: string;
+  footerSupportText: string;
+}
+
+export type ApiIntegrationKind = 'webhook' | 'rest_api' | 'whatsapp_cloud' | 'lms_sync' | 'ai_bridge';
+export type ApiIntegrationTrigger =
+  | 'all'
+  | 'form_submitted'
+  | 'user_created'
+  | 'quiz_completed'
+  | 'manual_test';
+
+export interface ApiIntegrationSummary {
+  id: string;
+  name: string;
+  kind: ApiIntegrationKind;
+  endpointUrl: string;
+  eventTrigger: ApiIntegrationTrigger;
+  enabled: boolean;
+  hasAuthSecret: boolean;
+  lastStatus?: string;
+  lastTestedAt?: string;
+  createdAt: string;
+}
+
+export type AiBuilderProviderId = 'gemini' | 'opencode' | 'kilo';
+
+export interface AiSiteEditPlan {
+  summary: string;
+  provider: AiBuilderProviderId;
+  model: string;
+  homePagePatch?: {
+    theme?: HomePageTheme;
+    eyebrow?: string;
+    headline?: string;
+    subheadline?: string;
+    primaryCtaLabel?: string;
+    footerNote?: string;
+    addSections?: Array<{
+      kind: HomePageSection['kind'];
+      badge: string;
+      title: string;
+      body: string;
+      ctaLabel?: string;
+      ctaTarget?: NavSection;
+    }>;
+  };
+  loginPagePatch?: Partial<LoginPageConfig>;
+  whatsappPatch?: Partial<Pick<WhatsAppConfig, 'enabled' | 'displayName' | 'welcomeMessage' | 'buttonLabel'>>;
+  newCustomPage?: {
+    title: string;
+    subtitle: string;
+    navLabel: string;
+    slug: string;
+    showInSidebar?: boolean;
+    blocks: Array<{
+      kind: Exclude<CustomPageBlockKind, 'form'>;
+      title: string;
+      body: string;
+      items?: CustomPageBlockItem[];
+    }>;
+  };
+  newCustomForm?: {
+    title: string;
+    description: string;
+    submitLabel: string;
+    successMessage: string;
+    fields: Array<{
+      label: string;
+      type: FormFieldType;
+      required: boolean;
+      placeholder?: string;
+      options?: string[];
+    }>;
+  };
+  newAddon?: {
+    name: string;
+    category: AddonConfig['category'];
+    description: string;
+    configSummary?: string;
+  };
+}
+
+export interface AddonConfig {
+  id: string;
+  name: string;
+  description: string;
+  category: 'AI' | 'Security' | 'Media' | 'Learning' | 'Operations' | 'Custom';
+  enabled: boolean;
+  builtin: boolean;
+  configSummary?: string;
+}
+
+export interface SecuritySettings {
+  screenshotProtection: boolean;
+  blurOnAppSwitch: boolean;
+  blockContextMenuAndSelection: boolean;
+  watermarkVideosAndPages: boolean;
+  blockPrinting: boolean;
+  sessionTimeoutMinutes: number;
+}
+
+export type AccentThemeKey = 'cobalt' | 'teal' | 'amber' | 'crimson';
+
+export interface PlatformSettings {
+  brandName: string;
+  organizationTagline: string;
+  accentColor: AccentThemeKey;
+  defaultColorMode: 'light' | 'dark';
+  supportEmail: string;
+  maintenanceBannerEnabled: boolean;
+  maintenanceBannerText: string;
+  onboardingChecklistEnabled: boolean;
+  quickSupportLinksEnabled: boolean;
+  allowInAppRolePreview: boolean;
+  customCourses: string[];
+  security: SecuritySettings;
+  homePage: HomePageConfig;
+  loginPage: LoginPageConfig;
+  whatsapp: WhatsAppConfig;
+  customPages: CustomPageConfig[];
+  customForms: CustomFormConfig[];
+  addons: AddonConfig[];
+  updatedAt: string;
+}
+
 export interface AppStateData {
   users: UserRecord[];
   apps: SteamApp[];
   content: ContentItem[];
   submissions: SubmissionRecord[];
+  formSubmissions: FormSubmissionRecord[];
   groups: GroupProject[];
   invoices: InvoiceRecord[];
   meetings: MeetingRecord[];
@@ -233,4 +501,5 @@ export interface AppStateData {
   activityTimeline: ActivityPoint[];
   auditLogs: AuditLogEntry[];
   offlineQueue: OfflineQueueItem[];
+  siteConfig: PlatformSettings;
 }

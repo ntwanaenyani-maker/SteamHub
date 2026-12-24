@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BellRing, Moon, Sun, Upload, RefreshCw } from 'lucide-react';
+import { BellRing, Lock, Moon, Sun, Upload, RefreshCw } from 'lucide-react';
 import type { RegionName, UserRecord } from '../types/steamhub';
 import { ROLE_LABELS } from '../utils/rbac';
 import { AVATAR_CHOICES, REGIONS } from '../data/seedData';
@@ -45,6 +45,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [avatarUrl, setAvatarUrl] = useState<string | undefined>(activeUser.avatarUrl);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
+  const canEditProfile = activeUser.accessPolicy?.canEditProfile !== false;
+  const canSaveOffline = activeUser.accessPolicy?.canSaveOffline !== false;
+
   useEffect(() => {
     setDisplayName(activeUser.displayName);
     setBio(activeUser.bio || '');
@@ -57,6 +60,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   }, [activeUser.id, activeUser.displayName, activeUser.bio, activeUser.region, activeUser.avatarEmoji, activeUser.avatarUrl]);
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canEditProfile) return;
     const file = e.target.files?.[0];
     if (!file || !file.type.startsWith('image/')) return;
     if (file.size > 4 * 1024 * 1024) {
@@ -75,7 +79,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!displayName.trim()) return;
+    if (!canEditProfile || !displayName.trim()) return;
     onUpdateProfile({
       displayName: displayName.trim(),
       bio: bio.trim(),
@@ -112,16 +116,23 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {ROLE_LABELS[activeUser.role]} · {activeUser.email}
               </p>
-              <label className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#3B5BDB] dark:text-[#6384FF] hover:underline cursor-pointer">
-                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                Upload photo
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handlePhotoUpload}
-                  className="sr-only"
-                />
-              </label>
+              {canEditProfile ? (
+                <label className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#3B5BDB] dark:text-[#6384FF] hover:underline cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  Upload photo
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePhotoUpload}
+                    className="sr-only"
+                  />
+                </label>
+              ) : (
+                <p className="mt-2 inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300">
+                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                  Profile editing locked by administrator
+                </p>
+              )}
             </div>
           </div>
 
@@ -136,13 +147,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <button
                     key={choice.id}
                     type="button"
+                    disabled={!canEditProfile}
                     onClick={() => {
                       setAvatarEmoji(choice.emoji);
                       setAvatarUrl(choice.url);
                     }}
                     title={choice.label}
                     aria-label={`Select ${choice.label} avatar`}
-                    className={`h-12 rounded-lg border flex items-center justify-center overflow-hidden transition-colors cursor-pointer ${
+                    className={`h-12 rounded-lg border flex items-center justify-center overflow-hidden transition-colors disabled:opacity-50 cursor-pointer ${
                       selected
                         ? 'border-[#3B5BDB] dark:border-[#6384FF] bg-blue-50 dark:bg-blue-950/40'
                         : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -167,9 +179,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <input
                 id="prof-name"
                 required
+                disabled={!canEditProfile}
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 disabled:opacity-60"
               />
             </div>
             <div>
@@ -178,9 +191,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </label>
               <select
                 id="prof-region"
+                disabled={!canEditProfile}
                 value={region}
                 onChange={(e) => setRegion(e.target.value as Exclude<RegionName, 'All Regions'>)}
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 disabled:opacity-60"
               >
                 {REGIONS.map((r) => (
                   <option key={r} value={r}>{r}</option>
@@ -196,10 +210,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <textarea
               id="prof-bio"
               rows={3}
+              disabled={!canEditProfile}
               value={bio}
               onChange={(e) => setBio(e.target.value)}
               maxLength={300}
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 disabled:opacity-60"
             />
           </div>
 
@@ -207,12 +222,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">{savedMsg}</p>
           )}
 
-          <button
-            type="submit"
-            className="px-5 py-2 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white text-sm font-semibold cursor-pointer"
-          >
-            Save profile
-          </button>
+          {canEditProfile && (
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white text-sm font-semibold cursor-pointer"
+            >
+              Save profile
+            </button>
+          )}
         </form>
 
         {/* Preferences & Offline card */}
@@ -260,22 +277,30 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-3.5">
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              Offline storage & PWA
+              Offline storage & profile scope
             </h2>
             <div className="text-xs text-slate-600 dark:text-slate-400 space-y-1.5">
               <div>Connection: {isOnline ? 'Online' : 'Offline — serving cached copy'}</div>
               <div className="font-mono tabular-nums">Cached lessons: {offlineSavedLessonsCount}</div>
               <div className="font-mono tabular-nums">Pending sync items: {offlineQueueCount}</div>
+              <div>
+                Offline saving: {canSaveOffline ? 'Allowed for text lessons' : 'Disabled by admin policy'}
+              </div>
+              {activeUser.courseIds.length > 0 && (
+                <div>Assigned courses: {activeUser.courseIds.join(' · ')}</div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={onSyncNow}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                Sync offline cache
-              </button>
+              {canSaveOffline && (
+                <button
+                  type="button"
+                  onClick={onSyncNow}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  Sync offline cache
+                </button>
+              )}
               <PWAInstallButton compact />
             </div>
           </section>

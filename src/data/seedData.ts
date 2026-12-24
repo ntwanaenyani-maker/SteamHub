@@ -1,4 +1,5 @@
 import type { AppStateData, ActivityPoint } from '../types/steamhub';
+import { createDefaultSiteConfig } from './defaultSiteConfig';
 
 export const HERO_LAB_IMAGE = '/src/assets/images/hero_steam_lab_1798059737755.jpg';
 export const ADMIN_AVATAR_IMAGE = '/src/assets/images/avatar_admin_1798059737420.jpg';
@@ -597,6 +598,46 @@ export function createSeedData(): AppStateData {
         weeklyDelta: 7,
         updatedAt: hoursAgo(40),
       },
+      {
+        id: 'cnt-vid-1',
+        title: 'Video Lab: Ultrasonic Rover Calibration Walkthrough',
+        kind: 'video',
+        courseName: 'Robotics 1',
+        region: 'All Regions',
+        authorId: 'u-super',
+        authorName: 'Thandiwe Nkosi',
+        summary: 'Protected instructor stream demonstrating ultrasonic threshold tuning and dual-wheel PWM balance.',
+        body: 'Watch the step-by-step rover calibration demo directly inside SteamHub. Downloading, screen capture, and offline saving are disabled on this protected video lesson.',
+        status: 'published',
+        views: 845,
+        completions: 612,
+        weeklyDelta: 29,
+        offlineSaved: false,
+        videoId: 'vid-robotics-sensors',
+        videoDurationLabel: '00:08 · Stream Only',
+        noDownload: true,
+        updatedAt: hoursAgo(2),
+      },
+      {
+        id: 'cnt-vid-2',
+        title: 'Video Lesson: Loops, Events & Sprite State Machines',
+        kind: 'video',
+        courseName: 'Coding Foundations',
+        region: 'All Regions',
+        authorId: 'u-admin',
+        authorName: 'Kagiso Radebe',
+        summary: 'View-only coding workshop walking through conditional branches and clean event loops.',
+        body: 'Stream this workshop in-app before starting the Coding Foundations capstone project. External download and recording are restricted by your administrator.',
+        status: 'published',
+        views: 720,
+        completions: 530,
+        weeklyDelta: 18,
+        offlineSaved: false,
+        videoId: 'vid-coding-loops',
+        videoDurationLabel: '00:08 · Stream Only',
+        noDownload: true,
+        updatedAt: hoursAgo(6),
+      },
     ],
     submissions: [
       {
@@ -978,5 +1019,23 @@ export function createSeedData(): AppStateData {
       },
     ],
     offlineQueue: [],
+    formSubmissions: [
+      {
+        id: 'fsub-1',
+        formId: 'form-workshop',
+        formTitle: 'Term 1 Robotics Showcase Registration',
+        submittedBy: 'Ava Mokoena (Learner)',
+        submittedByRole: 'learner',
+        answers: {
+          'Team or Learner Name': 'Pretoria East Rovers',
+          'Coordinator or Parent Email': 'palesa.mokoena@steam4kids.example',
+          'Showcase Track': 'Autonomous Rover',
+          'Hardware & Power Requirements': '2x Micro:bit v2 boards + AA battery pack',
+          'Confirm guardian & educator consent for campus showcase participation': true,
+        },
+        createdAt: hoursAgo(5),
+      },
+    ],
+    siteConfig: createDefaultSiteConfig(),
   };
 }

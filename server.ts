@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
@@ -42,7 +43,40 @@ import {
   resolveEffectiveAssistantRole,
 } from './server/assistantPolicy.ts';
 import { askRoleScopedAssistant, type AssistantChatTurn } from './server/geminiAssistant.ts';
-import type { RoleKey } from './src/types/steamhub.ts';
+import { verifyFirebaseIdToken } from './server/firebaseVerify.ts';
+import { loadServerSiteConfig, saveServerSiteConfig } from './server/siteStore.ts';
+import {
+  deleteProtectedVideo,
+  getProtectedVideo,
+  isSeededVideoId,
+  listProtectedVideos,
+  resolveVaultFile,
+  saveUploadedVideo,
+  signVideoStreamToken,
+  verifyVideoStreamToken,
+} from './server/videoVault.ts';
+import {
+  addFormSubmission,
+  createIntegration,
+  deleteIntegration,
+  dispatchWebhookEvent,
+  listFormSubmissions,
+  listPublicIntegrations,
+  testIntegration,
+  updateIntegration,
+} from './server/integrationsStore.ts';
+import {
+  generateAiSiteEdit,
+  getAiBuilderProviderStatuses,
+  type AiFocusArea,
+} from './server/aiSiteBuilder.ts';
+import type {
+  AiBuilderProviderId,
+  ApiIntegrationKind,
+  ApiIntegrationTrigger,
+  FormSubmissionRecord,
+  RoleKey,
+} from './src/types/steamhub.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -212,26 +246,57 @@ function setSessionCookie(res: Response, token: string) {
   });
 }
 
-async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+async function resolveRequestActor(req: Request): Promise<SignedSessionPayload | null> {
   const cookies = parseCookieHeader(req.headers.cookie);
   const authHeader = req.headers.authorization;
   const bearer =
     authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
-  const token = bearer || cookies[SESSION_COOKIE];
-  const payload = verifySessionToken(token);
-  if (!payload || revokedSessionIds.has(payload.uid)) {
+
+  // 1. Check TiDB / local HMAC session token (cookie or Bearer)
+  const hmacPayload = verifySessionToken(bearer || cookies[SESSION_COOKIE]);
+  if (hmacPayload && !revokedSessionIds.has(hmacPayload.uid)) {
+    if (isTiDbPgReady()) {
+      try {
+        if (await pgIsUserRevoked(hmacPayload.uid)) {
+          return null;
+        }
+      } catch {
+        // Allow token verification if DB ping transiently fails
+      }
+    }
+    return hmacPayload;
+  }
+
+  // 2. Check verified Firebase ID token sent as Bearer header (e.g. Google Sign-In bootstrap admin)
+  if (bearer && bearer.split('.').length === 3) {
+    const fbUser = await verifyFirebaseIdToken(bearer, (email) => findUserByIdentifier(email)?.role);
+    if (!fbUser || revokedSessionIds.has(fbUser.uid)) {
+      return null;
+    }
+    const existing = findUserByIdentifier(fbUser.email);
+    if (existing && existing.status === 'disabled') {
+      return null;
+    }
+    return {
+      uid: fbUser.uid,
+      username: existing?.username || fbUser.email || fbUser.uid,
+      displayName: existing?.displayName || fbUser.displayName,
+      email: fbUser.email,
+      role: fbUser.role,
+      region: existing?.region || 'Gauteng North',
+      exp: Date.now() + 3600_000,
+    };
+  }
+
+  return null;
+}
+
+async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  const actor = await resolveRequestActor(req);
+  if (!actor) {
     return res.status(401).json({ error: 'Authentication required.' });
   }
-  if (isTiDbPgReady()) {
-    try {
-      if (await pgIsUserRevoked(payload.uid)) {
-        return res.status(401).json({ error: 'Authentication required.' });
-      }
-    } catch {
-      // Allow token verification if DB ping transiently fails
-    }
-  }
-  req.sessionUser = payload;
+  req.sessionUser = actor;
   next();
 }
 
@@ -239,6 +304,22 @@ function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
   if (!req.sessionUser) return res.status(401).json({ error: 'Authentication required.' });
   if (!['super_admin', 'admin'].includes(req.sessionUser.role)) {
     return res.status(403).json({ error: 'Administrator permission required.' });
+  }
+  next();
+}
+
+function verifySameOriginRequest(req: Request, res: Response, next: NextFunction) {
+  const origin = req.headers.origin;
+  if (origin) {
+    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    try {
+      const parsedOrigin = new URL(origin);
+      if (expectedHost && parsedOrigin.host !== expectedHost) {
+        return res.status(403).json({ error: 'Cross-origin mutation rejected.' });
+      }
+    } catch {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
   }
   next();
 }
@@ -263,7 +344,10 @@ function rateLimitAuth(req: Request, res: Response, next: NextFunction) {
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '64kb' }));
+  app.use((req, res, next) => {
+    if (req.path === '/api/videos/upload') return next();
+    return express.json({ limit: '512kb' })(req, res, next);
+  });
 
   // Initialize TiDB Cloud Starter (PostgreSQL-compatible) when configured via Secrets
   const pgBoot = await initTiDbPg([...users.values()], getAllHubAppEntries());
@@ -670,21 +754,13 @@ async function startServer() {
   });
 
   // Innovator Hub allowlisted app links & opaque in-app launcher
-  app.get('/api/hub/apps', (req, res) => {
-    const cookies = parseCookieHeader(req.headers.cookie);
-    const authHeader = req.headers.authorization;
-    const bearer =
-      authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
-    const token = bearer || cookies[SESSION_COOKIE];
-    const payload = verifySessionToken(token);
-    const isAdmin =
-      !!payload &&
-      !revokedSessionIds.has(payload.uid) &&
-      (payload.role === 'super_admin' || payload.role === 'admin');
+  app.get('/api/hub/apps', async (req, res) => {
+    const actor = await resolveRequestActor(req);
+    const isAdmin = !!actor && (actor.role === 'super_admin' || actor.role === 'admin');
     return res.json({ apps: listHubApps(isAdmin), canViewUrls: isAdmin });
   });
 
-  app.post('/api/hub/apps', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+  app.post('/api/hub/apps', verifySameOriginRequest, requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     const id = String(req.body?.id || '').trim().toLowerCase();
     const name = String(req.body?.name || '').trim();
     const url = String(req.body?.url || '').trim();
@@ -707,7 +783,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/hub/apps/:appId', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+  app.delete('/api/hub/apps/:appId', verifySameOriginRequest, requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     const appId = String(req.params.appId || '');
     const removed = removeHubApp(appId);
     if (!removed) return res.status(404).json({ error: 'App not found.' });
@@ -741,6 +817,163 @@ async function startServer() {
     return res.redirect(302, targetUrl);
   });
 
+  // Editable Home Page, Security Guards, Addons & Platform Settings API
+  app.get('/api/site-config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ config: loadServerSiteConfig() });
+  });
+
+  app.put('/api/site-config', verifySameOriginRequest, requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    if (!req.body || typeof req.body !== 'object') {
+      return res.status(400).json({ error: 'Invalid settings payload.' });
+    }
+    const updated = saveServerSiteConfig(req.body as Record<string, unknown>);
+    return res.json({ config: updated });
+  });
+
+  // Protected Non-Downloadable Course Video Vault API
+  app.get('/api/videos', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ videos: listProtectedVideos() });
+  });
+
+  app.post(
+    '/api/videos/upload',
+    verifySameOriginRequest,
+    requireAuth,
+    requireAdmin,
+    express.raw({
+      type: ['video/mp4', 'video/webm', 'video/ogg', 'application/octet-stream'],
+      limit: '60mb',
+    }),
+    (req: AuthedRequest, res) => {
+      if (!Buffer.isBuffer(req.body) || req.body.length < 12) {
+        return res.status(400).json({ error: 'Select a valid MP4, WebM, or Ogg video file (up to 60 MB).' });
+      }
+      const rawTitle = String(req.headers['x-video-title'] || 'Protected Course Video');
+      const rawCourse = String(req.headers['x-video-course'] || 'Robotics 1');
+      let title = rawTitle;
+      let courseName = rawCourse;
+      try {
+        title = decodeURIComponent(rawTitle);
+      } catch {
+        title = rawTitle;
+      }
+      try {
+        courseName = decodeURIComponent(rawCourse);
+      } catch {
+        courseName = rawCourse;
+      }
+
+      try {
+        const video = saveUploadedVideo({
+          title,
+          courseName,
+          uploadedBy: req.sessionUser!.uid,
+          buffer: req.body,
+          declaredMime: String(req.headers['x-video-mime'] || req.headers['content-type'] || ''),
+        });
+        return res.status(201).json({ video });
+      } catch (err) {
+        return res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to save uploaded video.',
+        });
+      }
+    }
+  );
+
+  app.post('/api/videos/token', verifySameOriginRequest, async (req, res) => {
+    const videoId = String(req.body?.videoId || '').trim();
+    const entry = getProtectedVideo(videoId);
+    if (!entry) {
+      return res.status(404).json({ error: 'Video module not found.' });
+    }
+    const filePath = resolveVaultFile(entry);
+    if (!filePath || !fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'Protected video file is unavailable.' });
+    }
+
+    const actor = await resolveRequestActor(req);
+    if (!isSeededVideoId(videoId) && !actor) {
+      return res.status(401).json({ error: 'Sign in to stream custom uploaded video courses.' });
+    }
+    if (req.body?.canViewVideos === false) {
+      return res.status(403).json({ error: 'Video access is restricted for your profile.' });
+    }
+
+    const viewerUid = actor?.uid || 'preview-viewer';
+    const token = signVideoStreamToken(entry.id, viewerUid);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      streamUrl: `/api/videos/stream/${encodeURIComponent(entry.id)}?token=${encodeURIComponent(token)}`,
+      mimeType: entry.mimeType,
+      title: entry.title,
+      noDownload: true,
+    });
+  });
+
+  app.get('/api/videos/stream/:videoId', (req, res) => {
+    const videoId = String(req.params.videoId || '').trim();
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const verified = verifyVideoStreamToken(token, videoId);
+    if (!verified) {
+      return res.status(403).json({ error: 'Stream token expired or invalid.' });
+    }
+
+    const entry = getProtectedVideo(videoId);
+    const filePath = entry ? resolveVaultFile(entry) : null;
+    if (!entry || !filePath || !fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'Protected video not found.' });
+    }
+
+    const stat = fs.statSync(filePath);
+    const totalSize = stat.size;
+
+    res.setHeader('Content-Type', entry.mimeType);
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Accept-Ranges', 'bytes');
+
+    const range = req.headers.range;
+    if (range) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+      if (!match) {
+        res.setHeader('Content-Range', `bytes */${totalSize}`);
+        return res.status(416).end();
+      }
+      const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+      const requestedEnd = match[2] ? Number.parseInt(match[2], 10) : Math.min(start + 1024 * 1024 - 1, totalSize - 1);
+      const end = Math.min(requestedEnd, totalSize - 1);
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= totalSize) {
+        res.setHeader('Content-Range', `bytes */${totalSize}`);
+        return res.status(416).end();
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader('Content-Length', String(end - start + 1));
+      const stream = fs.createReadStream(filePath, { start, end });
+      res.on('close', () => stream.destroy());
+      return stream.pipe(res);
+    }
+
+    res.status(200);
+    res.setHeader('Content-Length', String(totalSize));
+    const stream = fs.createReadStream(filePath);
+    res.on('close', () => stream.destroy());
+    return stream.pipe(res);
+  });
+
+  app.delete('/api/videos/:videoId', verifySameOriginRequest, requireAuth, requireAdmin, (req, res) => {
+    const videoId = String(req.params.videoId || '').trim();
+    const deleted = deleteProtectedVideo(videoId);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Uploaded video not found or protected built-in sample.' });
+    }
+    return res.status(204).end();
+  });
+
   // Role-scoped Gemini Help Assistant (uses server-side GEMINI_API_KEY + gemini-helium free model)
   const assistantAttempts = new Map<string, { count: number; resetAt: number }>();
   function rateLimitAssistant(req: Request, res: Response, next: NextFunction) {
@@ -758,19 +991,13 @@ async function startServer() {
     next();
   }
 
-  function getVerifiedSessionRole(req: Request): RoleKey | null {
-    const cookies = parseCookieHeader(req.headers.cookie);
-    const authHeader = req.headers.authorization;
-    const bearer =
-      authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
-    const token = bearer || cookies[SESSION_COOKIE];
-    const payload = verifySessionToken(token);
-    if (!payload || revokedSessionIds.has(payload.uid)) return null;
-    return payload.role;
+  async function getVerifiedSessionRole(req: Request): Promise<RoleKey | null> {
+    const actor = await resolveRequestActor(req);
+    return actor ? actor.role : null;
   }
 
-  app.get('/api/assistant/policy', (req, res) => {
-    const verifiedRole = getVerifiedSessionRole(req);
+  app.get('/api/assistant/policy', async (req, res) => {
+    const verifiedRole = await getVerifiedSessionRole(req);
     const effectiveRole = resolveEffectiveAssistantRole(verifiedRole, req.query.role);
     const policy = ROLE_ASSISTANT_POLICIES[effectiveRole];
     return res.json({
@@ -786,7 +1013,7 @@ async function startServer() {
     if (!message || message.length > 1200) {
       return res.status(400).json({ error: 'Please enter a question under 1,200 characters.' });
     }
-    const verifiedRole = getVerifiedSessionRole(req);
+    const verifiedRole = await getVerifiedSessionRole(req);
     const effectiveRole = resolveEffectiveAssistantRole(verifiedRole, req.body?.role);
     const history = Array.isArray(req.body?.history)
       ? (req.body.history as AssistantChatTurn[])
@@ -808,6 +1035,155 @@ async function startServer() {
       roleLabel: policy.label,
     });
   });
+
+  // External API Integrations & Webhooks Hub (admin-only, SSRF-guarded, masked secrets)
+  app.get('/api/integrations', requireAuth, requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ integrations: listPublicIntegrations() });
+  });
+
+  app.post('/api/integrations', verifySameOriginRequest, requireAuth, requireAdmin, (req, res) => {
+    const result = createIntegration({
+      name: String(req.body?.name || ''),
+      kind: (req.body?.kind || 'webhook') as ApiIntegrationKind,
+      endpointUrl: String(req.body?.endpointUrl || ''),
+      eventTrigger: (req.body?.eventTrigger || 'form_submitted') as ApiIntegrationTrigger,
+      authSecret: typeof req.body?.authSecret === 'string' ? req.body.authSecret : undefined,
+    });
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error });
+    }
+    return res.status(201).json({ integration: result.integration });
+  });
+
+  app.patch('/api/integrations/:id', verifySameOriginRequest, requireAuth, requireAdmin, (req, res) => {
+    const result = updateIntegration(String(req.params.id || ''), {
+      enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+      name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+      endpointUrl: typeof req.body?.endpointUrl === 'string' ? req.body.endpointUrl : undefined,
+      eventTrigger: req.body?.eventTrigger as ApiIntegrationTrigger | undefined,
+      authSecret: typeof req.body?.authSecret === 'string' ? req.body.authSecret : undefined,
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json({ integration: result.integration });
+  });
+
+  app.delete('/api/integrations/:id', verifySameOriginRequest, requireAuth, requireAdmin, (req, res) => {
+    const deleted = deleteIntegration(String(req.params.id || ''));
+    if (!deleted) {
+      return res.status(404).json({ error: 'Integration not found.' });
+    }
+    return res.status(204).end();
+  });
+
+  app.post('/api/integrations/:id/test', verifySameOriginRequest, requireAuth, requireAdmin, async (req, res) => {
+    const outcome = await testIntegration(String(req.params.id || ''));
+    if (!outcome.ok) {
+      return res.status(outcome.status).json({ error: outcome.error });
+    }
+    return res.json({ integration: outcome.integration, statusText: outcome.statusText });
+  });
+
+  // Custom Form Submissions & Webhook Triggering
+  app.get('/api/forms/submissions', requireAuth, requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ submissions: listFormSubmissions() });
+  });
+
+  app.post('/api/forms/submit', verifySameOriginRequest, rateLimitAssistant, async (req, res) => {
+    const formId = String(req.body?.formId || '').trim().slice(0, 64);
+    const rawAnswers = req.body?.answers;
+    if (!formId || !rawAnswers || typeof rawAnswers !== 'object' || Array.isArray(rawAnswers)) {
+      return res.status(400).json({ error: 'Invalid form submission payload.' });
+    }
+
+    const siteCfg = loadServerSiteConfig();
+    const formDef = siteCfg.customForms.find((f) => f.id === formId && f.published);
+    const formTitle = formDef?.title || String(req.body?.formTitle || 'Custom Form').trim().slice(0, 100);
+
+    const cleanAnswers: Record<string, string | boolean> = {};
+    const entries = Object.entries(rawAnswers as Record<string, unknown>).slice(0, 24);
+    for (const [k, v] of entries) {
+      const key = String(k).trim().slice(0, 100);
+      if (!key) continue;
+      if (typeof v === 'boolean') {
+        cleanAnswers[key] = v;
+      } else {
+        cleanAnswers[key] = String(v ?? '').trim().slice(0, 1000);
+      }
+    }
+
+    if (formDef) {
+      for (const field of formDef.fields) {
+        if (!field.required) continue;
+        const val = cleanAnswers[field.label];
+        if (field.type === 'checkbox' ? val !== true : !val || String(val).trim().length === 0) {
+          return res.status(400).json({ error: `Please complete required field: ${field.label}` });
+        }
+      }
+    }
+
+    const actor = await resolveRequestActor(req);
+    const record: FormSubmissionRecord = {
+      id: `fsub-${Date.now().toString(36)}`,
+      formId,
+      formTitle,
+      submittedBy: actor?.displayName || String(req.body?.submittedBy || 'Guest Visitor').slice(0, 80),
+      submittedByRole: actor?.role || String(req.body?.submittedByRole || 'visitor').slice(0, 32),
+      answers: cleanAnswers,
+      createdAt: new Date().toISOString(),
+    };
+
+    addFormSubmission(record);
+    const webhooksTriggered = await dispatchWebhookEvent('form_submitted', {
+      submissionId: record.id,
+      formId: record.formId,
+      formTitle: record.formTitle,
+      submittedBy: record.submittedBy,
+      answers: record.answers,
+    }).catch(() => 0);
+
+    return res.status(201).json({ submission: record, webhooksTriggered });
+  });
+
+  // Admin AI Site & Addon Builder (Free Gemini, OpenCode AI & Kilo AI)
+  app.get('/api/ai-builder/providers', requireAuth, requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ providers: getAiBuilderProviderStatuses() });
+  });
+
+  app.post(
+    '/api/ai-builder/generate',
+    verifySameOriginRequest,
+    requireAuth,
+    requireAdmin,
+    rateLimitAssistant,
+    async (req, res) => {
+      const providerRaw = String(req.body?.provider || 'gemini').toLowerCase();
+      const provider: AiBuilderProviderId =
+        providerRaw === 'opencode' || providerRaw === 'kilo' ? providerRaw : 'gemini';
+      const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+      const focus = (typeof req.body?.focus === 'string' ? req.body.focus : 'auto') as AiFocusArea;
+      if (!prompt || prompt.length > 1500) {
+        return res.status(400).json({ error: 'Describe the change or addon you want under 1,500 characters.' });
+      }
+
+      const siteCfg = loadServerSiteConfig();
+      const result = await generateAiSiteEdit({
+        provider,
+        prompt,
+        focus,
+        currentBrand: siteCfg.brandName,
+        currentHomeTheme: siteCfg.homePage.theme,
+      });
+      if (!result.ok) {
+        return res.status(result.status).json({ error: result.error });
+      }
+      return res.json({ plan: result.plan });
+    }
+  );
 
   // Mount Vite middleware in development, static dist in production
   if (!isProd) {

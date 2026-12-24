@@ -28,12 +28,14 @@ import {
   Power,
   Trash2,
 } from 'lucide-react';
-import type { AppCategory, RoleKey, SteamApp } from '../types/steamhub';
+import type { AppCategory, RoleKey, SteamApp, UserRecord } from '../types/steamhub';
 import { isAdminRole } from '../utils/rbac';
+import { getAuthHeaders } from '../lib/authHeaders';
 import { DesignStudioWorkspace, TypingTrainerWorkspace } from './BuiltInHubWorkspaces';
 
 interface InnovatorHubViewProps {
   apps: SteamApp[];
+  activeUser: UserRecord;
   effectiveRole: RoleKey;
   theme: 'light' | 'dark';
   onLaunchApp: (appId: string) => void;
@@ -87,6 +89,7 @@ function renderAppIcon(iconKey: string) {
 
 export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
   apps,
+  activeUser,
   effectiveRole,
   theme,
   onLaunchApp,
@@ -112,6 +115,7 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
   const [newUrl, setNewUrl] = useState('');
 
   const canAdmin = isAdminRole(effectiveRole);
+  const isCustomLimited = Boolean(activeUser.accessPolicy) && !canAdmin && activeUser.role === effectiveRole;
 
   // Fetch source URLs strictly when viewing as an admin; clear immediately when switching to non-admin
   useEffect(() => {
@@ -120,7 +124,8 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
       return;
     }
     let cancelled = false;
-    fetch('/api/hub/apps', { credentials: 'same-origin' })
+    getAuthHeaders()
+      .then((headers) => fetch('/api/hub/apps', { headers, credentials: 'same-origin' }))
       .then(async (resp) => {
         if (!resp.ok || cancelled) return;
         const payload = await resp.json().catch(() => null);
@@ -159,6 +164,7 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
     const q = query.trim().toLowerCase();
     return apps.filter((a) => {
       if (!canAdmin && !a.enabled) return false;
+      if (isCustomLimited && !activeUser.appIds.includes(a.id)) return false;
       if (category !== 'All' && a.category !== category) return false;
       if (!q) return true;
       return (
@@ -167,7 +173,7 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
         a.category.toLowerCase().includes(q)
       );
     });
-  }, [apps, query, category, canAdmin]);
+  }, [apps, query, category, canAdmin, isCustomLimited, activeUser.appIds]);
 
   const resolveAdminUrl = (app: SteamApp): string | undefined => {
     if (!canAdmin) return undefined;

@@ -49,8 +49,42 @@
   aside, header, .no-print {
     display: none !important;
   }
+  html.steamhub-print-block body > * {
+    display: none !important;
+  }
+  html.steamhub-print-block body::after {
+    content: "Printing and capture are disabled by SteamHub administrator policy.";
+    display: block;
+    padding: 48px;
+    font-family: system-ui, sans-serif;
+    font-size: 16px;
+    font-weight: 600;
+    color: #0f172a;
+    text-align: center;
+  }
   main {
     margin: 0 !important;
     padding: 0 !important;
   }
+}
+
+.steamhub-capture-guard {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.steamhub-capture-guard input,
+.steamhub-capture-guard textarea,
+.steamhub-capture-guard select,
+.steamhub-capture-guard [contenteditable="true"],
+.steamhub-capture-guard .allow-select,
+.steamhub-capture-guard .select-all {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.steamhub-capture-guard video,
+.steamhub-capture-guard img {
+  -webkit-user-drag: none;
 }

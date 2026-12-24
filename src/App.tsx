@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Home,
   LayoutDashboard,
   BarChart3,
   Rocket,
@@ -11,6 +12,7 @@ import {
   Receipt,
   Trophy,
   Bell,
+  SlidersHorizontal,
   ShieldAlert,
   UserCircle,
   Moon,
@@ -18,23 +20,32 @@ import {
   LogOut,
   Menu,
   X,
+  FileText,
+  ClipboardList,
 } from 'lucide-react';
 import type {
-  AppCategory,
   AppStateData,
   ContentItem,
+  FormSubmissionRecord,
+  HomePageTheme,
   NavSection,
-  RegionName,
+  PlatformSettings,
   RoleKey,
   SteamApp,
   UserRecord,
 } from './types/steamhub';
 import {
   ROLE_LABELS,
-  ROLE_NAVIGATION,
-  canAccessSection,
+  canUserAccessSection,
+  getEffectiveSections,
+  isAddonEnabled,
   isAdminRole,
 } from './utils/rbac';
+import { COURSES } from './data/seedData';
+import {
+  HOME_THEME_EDITORIAL_IMAGE,
+  HOME_THEME_MIDNIGHT_IMAGE,
+} from './data/defaultSiteConfig';
 import {
   loadLastUserId,
   loadThemePreference,
@@ -46,11 +57,18 @@ import {
 import { useOnlineStatus, usePushNotifications } from './hooks/usePWA';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, signOutFirebase, syncFirebaseUserProfile } from './lib/firebase';
+import { getAuthHeaders } from './lib/authHeaders';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
 import { Avatar } from './components/Avatar';
 import { LoginView, type AuthenticatedServerUser } from './components/LoginView';
 import { SteamHubAssistant } from './components/SteamHubAssistant';
+import { WhatsAppWidget } from './components/WhatsAppWidget';
+import { ScreenGuardOverlay } from './components/ScreenGuardOverlay';
+import { HomePageView } from './components/HomePageView';
+import { CustomPageView } from './components/CustomPageView';
+import { FormsDirectoryView } from './components/CustomFormRenderer';
+import { AdminSettingsView } from './components/AdminSettingsView';
 import { OverviewView } from './components/OverviewView';
 import { AdminAnalyticsView } from './components/AdminAnalyticsView';
 import { InnovatorHubView } from './components/InnovatorHubView';
@@ -68,10 +86,13 @@ import {
 } from './components/SecondaryViews';
 
 const NAV_META: Record<NavSection, { label: string; icon: React.ComponentType<{ className?: string }> }> = {
+  home: { label: 'Home Page', icon: Home },
   overview: { label: 'Overview', icon: LayoutDashboard },
   analytics: { label: 'Analytics', icon: BarChart3 },
   hub: { label: 'Innovator Hub', icon: Rocket },
   content: { label: 'Content', icon: BookOpen },
+  pages: { label: 'Custom Pages', icon: FileText },
+  forms: { label: 'Campus Forms', icon: ClipboardList },
   groups: { label: 'Groups', icon: FolderKanban },
   users: { label: 'Users & RBAC', icon: Users },
   meetings: { label: 'Meetings', icon: CalendarDays },
@@ -79,6 +100,7 @@ const NAV_META: Record<NavSection, { label: string; icon: React.ComponentType<{ 
   billing: { label: 'Billing', icon: Receipt },
   leaderboard: { label: 'Leaderboard', icon: Trophy },
   notifications: { label: 'Notifications', icon: Bell },
+  settings: { label: 'Settings & Addons', icon: SlidersHorizontal },
   audit: { label: 'Audit log', icon: ShieldAlert },
   profile: { label: 'Profile', icon: UserCircle },
 };
@@ -89,7 +111,9 @@ function SteamHubApp() {
   const [activeUserId, setActiveUserId] = useState<string | null>(() => loadLastUserId());
   const [rolePreview, setRolePreview] = useState<RoleKey | null>(null);
   const [section, setSection] = useState<NavSection>('overview');
+  const [selectedCustomPageId, setSelectedCustomPageId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [hasServerAuth, setHasServerAuth] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const isOnline = useOnlineStatus();
@@ -126,6 +150,7 @@ function SteamHubApp() {
         });
         setActiveUserId(synced.id);
         saveLastUserId(synced.id);
+        setHasServerAuth(true);
       } catch {
         // Keep existing local session if Firestore rules reject profile sync
       }
@@ -144,6 +169,7 @@ function SteamHubApp() {
         if (srv && !cancelled) {
           setData((prev) => {
             const exists = prev.users.find((u) => u.id === srv.uid || u.username === srv.username);
+            setHasServerAuth(true);
             if (exists) {
               setActiveUserId(exists.id);
               saveLastUserId(exists.id);
@@ -180,6 +206,31 @@ function SteamHubApp() {
     };
   }, []);
 
+  // Hydrate shared Home Page & Settings from server when newer
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/site-config', { credentials: 'same-origin' })
+      .then(async (resp) => {
+        if (!resp.ok || cancelled) return;
+        const payload = await resp.json().catch(() => null);
+        const srvCfg = payload?.config as PlatformSettings | undefined;
+        if (srvCfg && !cancelled) {
+          setData((prev) => {
+            if (!prev.siteConfig?.updatedAt || srvCfg.updatedAt > prev.siteConfig.updatedAt) {
+              return { ...prev, siteConfig: srvCfg };
+            }
+            return prev;
+          });
+        }
+      })
+      .catch(() => {
+        // Offline or unreachable server; local workspace siteConfig remains active
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => {
@@ -194,16 +245,39 @@ function SteamHubApp() {
 
   const effectiveRole: RoleKey = useMemo(() => {
     if (!activeUser) return 'learner';
-    if (isAdminRole(activeUser.role) && rolePreview) return rolePreview;
-    return activeUser.role;
-  }, [activeUser, rolePreview]);
-
-  // Keep active section allowed for current role
-  useEffect(() => {
-    if (activeUser && !canAccessSection(effectiveRole, section)) {
-      setSection('overview');
+    if (
+      isAdminRole(activeUser.role) &&
+      data.siteConfig.allowInAppRolePreview !== false &&
+      rolePreview
+    ) {
+      return rolePreview;
     }
-  }, [activeUser, effectiveRole, section]);
+    return activeUser.role;
+  }, [activeUser, rolePreview, data.siteConfig.allowInAppRolePreview]);
+
+  const navSections = useMemo(
+    () => getEffectiveSections(effectiveRole, activeUser, data.siteConfig.addons),
+    [effectiveRole, activeUser, data.siteConfig.addons]
+  );
+
+  const sidebarPinnedPages = useMemo(() => {
+    if (!navSections.includes('pages')) return [];
+    return (data.siteConfig.customPages || []).filter((pg) => {
+      if (!pg.published || !pg.showInSidebar) return false;
+      if (isAdminRole(effectiveRole) || pg.allowedRoles === 'all') return true;
+      return pg.allowedRoles.includes(effectiveRole);
+    });
+  }, [navSections, data.siteConfig.customPages, effectiveRole]);
+
+  // Keep active section allowed for current role, addon config, and per-user access limits
+  useEffect(() => {
+    if (
+      activeUser &&
+      !canUserAccessSection(effectiveRole, section, activeUser, data.siteConfig.addons)
+    ) {
+      setSection(navSections[0] || 'home');
+    }
+  }, [activeUser, effectiveRole, section, data.siteConfig.addons, navSections]);
 
   const appendAudit = (action: string, target: string, detail: string) => {
     if (!activeUser) return;
@@ -289,6 +363,7 @@ function SteamHubApp() {
     const chosenId = matched?.id || srv.uid;
     setActiveUserId(chosenId);
     saveLastUserId(chosenId);
+    setHasServerAuth(true);
     setRolePreview(null);
     setSection('overview');
   };
@@ -308,6 +383,7 @@ function SteamHubApp() {
     });
     setActiveUserId(user.id);
     saveLastUserId(user.id);
+    setHasServerAuth(true);
     setRolePreview(null);
     setSection(isAdminRole(user.role) ? 'analytics' : 'overview');
   };
@@ -316,6 +392,7 @@ function SteamHubApp() {
     const match = data.users.find((u) => u.role === role && u.status === 'active') || data.users[0];
     setActiveUserId(match.id);
     saveLastUserId(match.id);
+    setHasServerAuth(false);
     setRolePreview(null);
     setSection(isAdminRole(role) ? 'analytics' : 'overview');
   };
@@ -325,6 +402,7 @@ function SteamHubApp() {
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
     setActiveUserId(null);
     saveLastUserId(null);
+    setHasServerAuth(false);
     setRolePreview(null);
     setSection('overview');
   };
@@ -348,24 +426,99 @@ function SteamHubApp() {
     }
   };
 
+  const saveSiteConfig = (nextConfig: PlatformSettings, auditLabel: string) => {
+    setData((prev) => ({ ...prev, siteConfig: nextConfig }));
+    appendAudit('Updated platform settings', auditLabel, 'Saved settings, theme, addons, or capture rules.');
+    if (!hasServerAuth && !auth.currentUser) {
+      return;
+    }
+    getAuthHeaders({ 'Content-Type': 'application/json' })
+      .then((headers) =>
+        fetch('/api/site-config', {
+          method: 'PUT',
+          headers,
+          credentials: 'same-origin',
+          body: JSON.stringify(nextConfig),
+        })
+      )
+      .catch(() => {
+        // Local storage state stays updated even offline
+      });
+  };
+
+  const handleQuickSwitchHomeTheme = (nextTheme: HomePageTheme) => {
+    const curr = data.siteConfig;
+    const swapHero =
+      curr.homePage.heroImageUrl === HOME_THEME_EDITORIAL_IMAGE ||
+      curr.homePage.heroImageUrl === HOME_THEME_MIDNIGHT_IMAGE;
+    const nextConfig: PlatformSettings = {
+      ...curr,
+      homePage: {
+        ...curr.homePage,
+        theme: nextTheme,
+        heroImageUrl: swapHero
+          ? nextTheme === 'midnight'
+            ? HOME_THEME_MIDNIGHT_IMAGE
+            : HOME_THEME_EDITORIAL_IMAGE
+          : curr.homePage.heroImageUrl,
+        updatedAt: new Date().toISOString(),
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    saveSiteConfig(
+      nextConfig,
+      `Switched Home theme to ${nextTheme === 'midnight' ? 'Midnight Innovation Lab' : 'Editorial Studio Light'}`
+    );
+    showToast(`Home Page theme switched to ${nextTheme === 'midnight' ? 'Midnight Lab' : 'Editorial Studio'}.`);
+  };
+
+  const guardAddonEnabled = isAddonEnabled(data.siteConfig.addons, 'addon-screen-guard');
+  const assistantAddonEnabled = isAddonEnabled(data.siteConfig.addons, 'addon-gemini-assistant');
+  const whatsappAddonEnabled = isAddonEnabled(data.siteConfig.addons, 'addon-whatsapp-chat');
+  const viewerLabel = activeUser
+    ? `${activeUser.displayName} · ${activeUser.email} · ${activeUser.region}`
+    : `${data.siteConfig.brandName} Visitor`;
+
+  const recordFormSubmission = (record: FormSubmissionRecord) => {
+    setData((prev) => ({
+      ...prev,
+      formSubmissions: [record, ...prev.formSubmissions].slice(0, 200),
+    }));
+    appendAudit('Submitted form', record.formTitle, `Recorded submission by ${record.submittedBy}.`);
+    showToast(`Submitted "${record.formTitle}".`);
+  };
+
   if (!activeUser) {
     return (
-      <LoginView
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-        onFirebaseAuthSuccess={handleFirebaseAuthSuccess}
-        onServerAuthSuccess={handleServerAuthSuccess}
-        onDemoSignIn={handleDemoSignIn}
-      />
+      <>
+        <ScreenGuardOverlay
+          security={data.siteConfig.security}
+          addonEnabled={guardAddonEnabled}
+          isAuthenticated={false}
+          viewerLabel={viewerLabel}
+        />
+        <LoginView
+          theme={theme}
+          siteConfig={data.siteConfig}
+          onToggleTheme={handleToggleTheme}
+          onFirebaseAuthSuccess={handleFirebaseAuthSuccess}
+          onServerAuthSuccess={handleServerAuthSuccess}
+          onDemoSignIn={handleDemoSignIn}
+        />
+      </>
     );
   }
 
-  const navSections = ROLE_NAVIGATION[effectiveRole];
   const unreadNotifCount = data.notifications.filter(
     (n) =>
       (isAdminRole(effectiveRole) || n.targetRole === 'all' || n.targetRole === effectiveRole) &&
       !n.readBy.includes(activeUser.id)
   ).length;
+  const canUseAssistant =
+    assistantAddonEnabled &&
+    (isAdminRole(effectiveRole) ||
+      activeUser.role !== effectiveRole ||
+      activeUser.accessPolicy?.canUseAssistant !== false);
 
   return (
     <div className="min-h-screen flex overflow-x-clip bg-[#F6F7FA] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
@@ -389,7 +542,7 @@ function SteamHubApp() {
             <img
               src="/steam4kids-logo.png"
               alt="STEAM4Kids"
-              className="h-8 w-auto rounded bg-white px-1.5 py-0.5 object-contain border border-slate-200 dark:border-slate-700"
+              className="h-9 w-auto rounded bg-black px-1.5 py-0.5 object-contain border border-slate-800"
             />
           </div>
           <button
@@ -434,6 +587,35 @@ function SteamHubApp() {
               </button>
             );
           })}
+
+          {sidebarPinnedPages.length > 0 && (
+            <div className="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
+              <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Pinned Pages
+              </div>
+              {sidebarPinnedPages.map((pg) => {
+                const active = section === 'pages' && selectedCustomPageId === pg.id;
+                return (
+                  <button
+                    key={pg.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCustomPageId(pg.id);
+                      handleNavigate('pages');
+                    }}
+                    className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      active
+                        ? 'bg-[#3B5BDB]/10 text-[#3B5BDB] dark:text-[#7BA0FF]'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{pg.navLabel || pg.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </nav>
 
         <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
@@ -487,7 +669,7 @@ function SteamHubApp() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {isAdminRole(activeUser.role) && (
+            {isAdminRole(activeUser.role) && data.siteConfig.allowInAppRolePreview !== false && (
               <select
                 aria-label="Preview workspace as role"
                 value={effectiveRole}
@@ -530,6 +712,27 @@ function SteamHubApp() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
+          {data.siteConfig.maintenanceBannerEnabled && data.siteConfig.maintenanceBannerText && (
+            <div
+              role="note"
+              className="mb-5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-2.5 text-xs font-medium text-amber-950 dark:text-amber-200"
+            >
+              {data.siteConfig.maintenanceBannerText}
+            </div>
+          )}
+
+          {section === 'home' && (
+            <HomePageView
+              siteConfig={data.siteConfig}
+              content={data.content}
+              activeUser={activeUser}
+              effectiveRole={effectiveRole}
+              availableSections={navSections}
+              onNavigate={handleNavigate}
+              onQuickSwitchTheme={isAdminRole(effectiveRole) ? handleQuickSwitchHomeTheme : undefined}
+            />
+          )}
+
           {section === 'overview' && (
             <OverviewView
               data={data}
@@ -570,6 +773,7 @@ function SteamHubApp() {
           {section === 'hub' && (
             <InnovatorHubView
               apps={data.apps}
+              activeUser={activeUser}
               effectiveRole={effectiveRole}
               theme={theme}
               onLaunchApp={(appId) => {
@@ -586,17 +790,21 @@ function SteamHubApp() {
               ) => {
                 const id = `app-${Date.now().toString(36)}`;
                 if (customUrl) {
-                  fetch('/api/hub/apps', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    credentials: 'same-origin',
-                    body: JSON.stringify({
-                      id,
-                      name: payload.name,
-                      url: customUrl,
-                      framePolicy: payload.framePolicy || 'direct',
-                    }),
-                  }).catch(() => {});
+                  getAuthHeaders({ 'Content-Type': 'application/json' })
+                    .then((headers) =>
+                      fetch('/api/hub/apps', {
+                        method: 'POST',
+                        headers,
+                        credentials: 'same-origin',
+                        body: JSON.stringify({
+                          id,
+                          name: payload.name,
+                          url: customUrl,
+                          framePolicy: payload.framePolicy || 'direct',
+                        }),
+                      })
+                    )
+                    .catch(() => {});
                 }
                 setData((prev) => ({
                   ...prev,
@@ -624,10 +832,15 @@ function SteamHubApp() {
               }}
               onDeleteApp={(appId) => {
                 const target = data.apps.find((a) => a.id === appId);
-                fetch(`/api/hub/apps/${encodeURIComponent(appId)}`, {
-                  method: 'DELETE',
-                  credentials: 'same-origin',
-                }).catch(() => {});
+                getAuthHeaders()
+                  .then((headers) =>
+                    fetch(`/api/hub/apps/${encodeURIComponent(appId)}`, {
+                      method: 'DELETE',
+                      headers,
+                      credentials: 'same-origin',
+                    })
+                  )
+                  .catch(() => {});
                 setData((prev) => ({
                   ...prev,
                   apps: prev.apps.filter((a) => a.id !== appId),
@@ -644,6 +857,7 @@ function SteamHubApp() {
               submissions={data.submissions}
               activeUser={activeUser}
               effectiveRole={effectiveRole}
+              siteConfig={data.siteConfig}
               onCreateContent={(item: Omit<ContentItem, 'id' | 'views' | 'completions' | 'weeklyDelta' | 'updatedAt'>) => {
                 const id = `cnt-${Date.now().toString(36)}`;
                 setData((prev) => ({
@@ -660,7 +874,9 @@ function SteamHubApp() {
                 setData((prev) => ({
                   ...prev,
                   content: prev.content.map((c) =>
-                    c.id === contentId ? { ...c, offlineSaved: !c.offlineSaved } : c
+                    c.id === contentId && !c.noDownload && c.kind !== 'video'
+                      ? { ...c, offlineSaved: !c.offlineSaved }
+                      : c
                   ),
                 }));
                 recordOfflineQueue('save_lesson', 'Updated offline lesson cache', { contentId });
@@ -682,6 +898,17 @@ function SteamHubApp() {
                   ...prev,
                   content: prev.content.filter((c) => c.id !== contentId),
                 }));
+                if (target?.videoId) {
+                  getAuthHeaders()
+                    .then((headers) =>
+                      fetch(`/api/videos/${encodeURIComponent(target.videoId!)}`, {
+                        method: 'DELETE',
+                        headers,
+                        credentials: 'same-origin',
+                      })
+                    )
+                    .catch(() => {});
+                }
                 if (target) appendAudit('Deleted content', target.title, `Removed ${target.kind}.`);
                 showToast('Content removed.');
               }}
@@ -733,9 +960,38 @@ function SteamHubApp() {
             />
           )}
 
+          {section === 'pages' && (
+            <CustomPageView
+              pages={data.siteConfig.customPages || []}
+              forms={data.siteConfig.customForms || []}
+              selectedPageId={selectedCustomPageId}
+              onSelectPage={(id) => setSelectedCustomPageId(id)}
+              activeUser={activeUser}
+              effectiveRole={effectiveRole}
+              availableSections={navSections}
+              whatsappConfig={whatsappAddonEnabled ? data.siteConfig.whatsapp : undefined}
+              onRecordSubmission={recordFormSubmission}
+              onNavigate={handleNavigate}
+            />
+          )}
+
+          {section === 'forms' && (
+            <FormsDirectoryView
+              forms={data.siteConfig.customForms || []}
+              submissions={data.formSubmissions}
+              activeUser={activeUser}
+              effectiveRole={effectiveRole}
+              whatsappConfig={whatsappAddonEnabled ? data.siteConfig.whatsapp : undefined}
+              onRecordSubmission={recordFormSubmission}
+              onNavigate={handleNavigate}
+            />
+          )}
+
           {section === 'users' && (
             <UsersAdminView
               users={data.users}
+              apps={data.apps}
+              availableCourses={data.siteConfig.customCourses?.length ? data.siteConfig.customCourses : [...COURSES]}
               activeUser={activeUser}
               effectiveRole={effectiveRole}
               onCreateUser={(payload) => {
@@ -751,9 +1007,10 @@ function SteamHubApp() {
                   avatarEmoji: '🌟',
                   points: 0,
                   streakDays: 0,
-                  courseIds: [],
-                  appIds: ['makecode', 'scratch', 'tinkercad'],
+                  courseIds: payload.courseIds || [],
+                  appIds: payload.appIds || ['makecode', 'scratch', 'tinkercad'],
                   linkedLearnerIds: [],
+                  ...(payload.accessPolicy ? { accessPolicy: payload.accessPolicy } : {}),
                   lastActiveAt: new Date().toISOString(),
                   createdAt: new Date().toISOString(),
                 };
@@ -781,6 +1038,32 @@ function SteamHubApp() {
                 }));
                 if (target) appendAudit(`${nextStatus === 'disabled' ? 'Disabled' : 'Enabled'} account`, target.displayName, `Account status set to ${nextStatus}.`);
                 showToast(`Account ${nextStatus}.`);
+              }}
+              onUpdateAccessPolicy={(userId, payload) => {
+                const target = data.users.find((u) => u.id === userId);
+                setData((prev) => ({
+                  ...prev,
+                  users: prev.users.map((u) =>
+                    u.id === userId
+                      ? {
+                          ...u,
+                          courseIds: payload.courseIds,
+                          appIds: payload.appIds,
+                          accessPolicy: payload.accessPolicy,
+                        }
+                      : u
+                  ),
+                }));
+                if (target) {
+                  appendAudit(
+                    'Updated access limits',
+                    target.displayName,
+                    payload.accessPolicy
+                      ? `Allowed ${payload.accessPolicy.allowedSections?.length || 0} sections, ${payload.courseIds.length} courses, videos=${payload.accessPolicy.canViewVideos}.`
+                      : 'Reset to standard role permissions.'
+                  );
+                }
+                showToast(`Access limits saved for ${target?.displayName || 'user'}.`);
               }}
             />
           )}
@@ -1004,6 +1287,23 @@ function SteamHubApp() {
             />
           )}
 
+          {section === 'settings' && isAdminRole(effectiveRole) && (
+            <AdminSettingsView
+              siteConfig={data.siteConfig}
+              formSubmissions={data.formSubmissions}
+              hasServerAuth={hasServerAuth}
+              onSaveConfig={(nextConfig, auditLabel) => {
+                saveSiteConfig(nextConfig, auditLabel);
+                showToast(auditLabel);
+              }}
+              onNavigate={handleNavigate}
+              onOpenCustomPage={(pageId) => {
+                setSelectedCustomPageId(pageId);
+                handleNavigate('pages');
+              }}
+            />
+          )}
+
           {section === 'audit' && isAdminRole(effectiveRole) && (
             <AuditLogView logs={data.auditLogs} />
           )}
@@ -1033,11 +1333,27 @@ function SteamHubApp() {
         </main>
       </div>
 
+      <ScreenGuardOverlay
+        security={data.siteConfig.security}
+        addonEnabled={guardAddonEnabled}
+        isAuthenticated
+        viewerLabel={viewerLabel}
+      />
+
       <OfflineIndicator queuedCount={data.offlineQueue.length} onSyncNow={handleSyncNow} />
 
-      <SteamHubAssistant
+      {canUseAssistant && (
+        <SteamHubAssistant
+          effectiveRole={effectiveRole}
+          displayName={activeUser.displayName}
+        />
+      )}
+
+      <WhatsAppWidget
+        config={data.siteConfig.whatsapp}
+        addonEnabled={whatsappAddonEnabled}
         effectiveRole={effectiveRole}
-        displayName={activeUser.displayName}
+        stackAboveAssistant={canUseAssistant}
       />
 
       {toast && (

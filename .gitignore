@@ -9,3 +9,7 @@ coverage/
 dev-dist/
 .aistudio/
 .playwright-cli/
+server/media_vault/uploads/
+server/site-config.json
+server/integrations-config.json
+server/form-submissions.json

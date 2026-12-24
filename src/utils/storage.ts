@@ -13,11 +13,28 @@ export function loadWorkspaceState(): AppStateData {
     if (!raw) return createSeedData();
     const parsed = JSON.parse(raw) as Partial<AppStateData>;
     const seed = createSeedData();
+    const parsedContent = Array.isArray(parsed.content) ? parsed.content : seed.content;
+    const hasSeededVideo = parsedContent.some((c) => c.kind === 'video');
+    const mergedContent = hasSeededVideo
+      ? parsedContent
+      : [...seed.content.filter((c) => c.kind === 'video'), ...parsedContent];
+
+    const mergedAddons = (() => {
+      const saved = Array.isArray(parsed.siteConfig?.addons) ? parsed.siteConfig.addons : [];
+      if (saved.length === 0) return seed.siteConfig.addons;
+      const existingIds = new Set(saved.map((a) => a.id));
+      const missingDefaults = seed.siteConfig.addons.filter((a) => !existingIds.has(a.id));
+      return [...saved, ...missingDefaults];
+    })();
+
     return {
       users: Array.isArray(parsed.users) && parsed.users.length ? parsed.users : seed.users,
       apps: Array.isArray(parsed.apps) && parsed.apps.length ? parsed.apps : seed.apps,
-      content: Array.isArray(parsed.content) ? parsed.content : seed.content,
+      content: mergedContent,
       submissions: Array.isArray(parsed.submissions) ? parsed.submissions : seed.submissions,
+      formSubmissions: Array.isArray(parsed.formSubmissions)
+        ? parsed.formSubmissions
+        : seed.formSubmissions,
       groups: Array.isArray(parsed.groups) ? parsed.groups : seed.groups,
       invoices: Array.isArray(parsed.invoices) ? parsed.invoices : seed.invoices,
       meetings: Array.isArray(parsed.meetings) ? parsed.meetings : seed.meetings,
@@ -30,6 +47,37 @@ export function loadWorkspaceState(): AppStateData {
           : seed.activityTimeline,
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : seed.auditLogs,
       offlineQueue: Array.isArray(parsed.offlineQueue) ? parsed.offlineQueue : [],
+      siteConfig: parsed.siteConfig
+        ? {
+            ...seed.siteConfig,
+            ...parsed.siteConfig,
+            security: {
+              ...seed.siteConfig.security,
+              ...(parsed.siteConfig.security || {}),
+            },
+            homePage: {
+              ...seed.siteConfig.homePage,
+              ...(parsed.siteConfig.homePage || {}),
+            },
+            loginPage: {
+              ...seed.siteConfig.loginPage,
+              ...(parsed.siteConfig.loginPage || {}),
+            },
+            whatsapp: {
+              ...seed.siteConfig.whatsapp,
+              ...(parsed.siteConfig.whatsapp || {}),
+            },
+            customPages:
+              Array.isArray(parsed.siteConfig.customPages) && parsed.siteConfig.customPages.length > 0
+                ? parsed.siteConfig.customPages
+                : seed.siteConfig.customPages,
+            customForms:
+              Array.isArray(parsed.siteConfig.customForms) && parsed.siteConfig.customForms.length > 0
+                ? parsed.siteConfig.customForms
+                : seed.siteConfig.customForms,
+            addons: mergedAddons,
+          }
+        : seed.siteConfig,
     };
   } catch {
     return createSeedData();

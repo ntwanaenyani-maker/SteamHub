@@ -7,24 +7,31 @@ import {
   X,
   Trash2,
   CheckCircle2,
+  Video,
+  Lock,
+  Upload,
 } from 'lucide-react';
 import type {
   ContentItem,
   ContentKind,
+  PlatformSettings,
   RegionName,
   RoleKey,
   SubmissionRecord,
   UserRecord,
 } from '../types/steamhub';
-import { isAdminRole } from '../utils/rbac';
+import { isAddonEnabled, isAdminRole } from '../utils/rbac';
 import { COURSES, REGIONS } from '../data/seedData';
 import { formatRelativeTime } from '../utils/storage';
+import { getAuthHeaders } from '../lib/authHeaders';
+import { ProtectedVideoPlayer } from './ProtectedVideoPlayer';
 
 interface ContentLibraryViewProps {
   content: ContentItem[];
   submissions: SubmissionRecord[];
   activeUser: UserRecord;
   effectiveRole: RoleKey;
+  siteConfig: PlatformSettings;
   onCreateContent: (item: Omit<ContentItem, 'id' | 'views' | 'completions' | 'weeklyDelta' | 'updatedAt'>) => void;
   onToggleOffline: (contentId: string) => void;
   onToggleStatus: (contentId: string) => void;
@@ -34,11 +41,17 @@ interface ContentLibraryViewProps {
   onGradeSubmission: (submissionId: string, feedback: string) => void;
 }
 
+const VAULT_PRESET_VIDEOS = [
+  { id: 'vid-robotics-sensors', label: 'Vault Sample: Ultrasonic Rover Calibration (MP4)' },
+  { id: 'vid-coding-loops', label: 'Vault Sample: Loops & Sprite State Machines (MP4)' },
+];
+
 export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
   content,
   submissions,
   activeUser,
   effectiveRole,
+  siteConfig,
   onCreateContent,
   onToggleOffline,
   onToggleStatus,
@@ -55,24 +68,46 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
   const [quizResult, setQuizResult] = useState<string | null>(null);
   const [feedbackDraft, setFeedbackDraft] = useState<Record<string, string>>({});
 
+  const availableCourses = siteConfig.customCourses?.length
+    ? siteConfig.customCourses
+    : [...COURSES];
+
   // Create form state
   const [title, setTitle] = useState('');
   const [kind, setKind] = useState<ContentKind>('lesson');
-  const [courseName, setCourseName] = useState<string>(COURSES[0]);
+  const [courseName, setCourseName] = useState<string>(availableCourses[0] || COURSES[0]);
   const [region, setRegion] = useState<RegionName>('All Regions');
   const [summary, setSummary] = useState('');
   const [body, setBody] = useState('');
   const [dueDate, setDueDate] = useState('');
+  const [videoDurationLabel, setVideoDurationLabel] = useState('06:30');
+  const [presetVideoId, setPresetVideoId] = useState(VAULT_PRESET_VIDEOS[0].id);
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
+  const canAdmin = isAdminRole(effectiveRole);
   const canAuthor =
-    isAdminRole(effectiveRole) ||
-    effectiveRole === 'teacher' ||
-    effectiveRole === 'regional_manager';
+    canAdmin || effectiveRole === 'teacher' || effectiveRole === 'regional_manager';
+  const isCustomLimited = Boolean(activeUser.accessPolicy) && !canAdmin && activeUser.role === effectiveRole;
+
+  const canViewVideos = canAdmin || activeUser.accessPolicy?.canViewVideos !== false;
+  const canSaveOffline =
+    isAddonEnabled(siteConfig.addons, 'addon-pwa-offline') &&
+    (canAdmin || activeUser.accessPolicy?.canSaveOffline !== false);
+  const vaultAddonEnabled = isAddonEnabled(siteConfig.addons, 'addon-video-vault');
+  const guardAddonEnabled = isAddonEnabled(siteConfig.addons, 'addon-screen-guard');
+  const watermarkEnabled =
+    guardAddonEnabled && siteConfig.security.watermarkVideosAndPages;
+  const viewerLabel = `${activeUser.displayName} · ${activeUser.email}`;
 
   const visibleItems = useMemo(() => {
     const q = query.trim().toLowerCase();
     return content.filter((item) => {
       if (!canAuthor && item.status !== 'published') return false;
+      if (isCustomLimited && activeUser.courseIds.length > 0 && !activeUser.courseIds.includes(item.courseName)) {
+        return false;
+      }
       if (kindFilter !== 'all' && item.kind !== kindFilter) return false;
       if (!q) return true;
       return (
@@ -81,7 +116,7 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
         item.summary.toLowerCase().includes(q)
       );
     });
-  }, [content, kindFilter, query, canAuthor]);
+  }, [content, kindFilter, query, canAuthor, isCustomLimited, activeUser.courseIds]);
 
   const handleOpen = (item: ContentItem) => {
     setSelectedItem(item);
@@ -90,9 +125,73 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
     onViewContent(item.id);
   };
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
+    setUploadError(null);
+
+    if (kind === 'video') {
+      let resolvedVideoId = presetVideoId;
+      if (videoFile) {
+        setUploading(true);
+        try {
+          const headers = await getAuthHeaders({
+            'Content-Type': videoFile.type || 'video/mp4',
+            'X-Video-Title': encodeURIComponent(title.trim()),
+            'X-Video-Course': encodeURIComponent(courseName),
+            'X-Video-Mime': videoFile.type || 'video/mp4',
+          });
+          const resp = await fetch('/api/videos/upload', {
+            method: 'POST',
+            headers,
+            credentials: 'same-origin',
+            body: videoFile,
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.video?.id) {
+            setUploadError(
+              data.error ||
+                'Sign in with Google or staff admin password to upload new video files, or select a vault sample stream.'
+            );
+            setUploading(false);
+            return;
+          }
+          resolvedVideoId = String(data.video.id);
+        } catch {
+          setUploadError('Unable to upload video file to the protected vault right now.');
+          setUploading(false);
+          return;
+        } finally {
+          setUploading(false);
+        }
+      }
+
+      onCreateContent({
+        title: title.trim(),
+        kind: 'video',
+        courseName,
+        region,
+        authorId: activeUser.id,
+        authorName: activeUser.displayName,
+        summary: summary.trim() || 'Stream-only protected video course module.',
+        body:
+          body.trim() ||
+          'Watch inside SteamHub. Downloads, context-menu saving, and offline file caching are disabled.',
+        videoId: resolvedVideoId,
+        videoDurationLabel: videoDurationLabel.trim() || '06:30',
+        noDownload: true,
+        status: 'published',
+        offlineSaved: false,
+      });
+
+      setTitle('');
+      setSummary('');
+      setBody('');
+      setVideoFile(null);
+      setShowCreate(false);
+      return;
+    }
+
     onCreateContent({
       title: title.trim(),
       kind,
@@ -129,13 +228,14 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Curriculum · {content.filter((c) => c.offlineSaved).length} cached for offline use
+            Curriculum · {content.filter((c) => c.kind === 'video').length} protected video modules ·{' '}
+            {content.filter((c) => c.offlineSaved && !c.noDownload).length} cached offline
           </p>
           <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
             Content library
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Manage courses, lesson plans, homework, and quizzes with offline caching and learner feedback.
+            Manage protected video courses, lesson plans, homework, and quizzes. Video streams prohibit downloads and carry viewer watermarks.
           </p>
         </div>
         {canAuthor && (
@@ -150,14 +250,36 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
         )}
       </div>
 
+      {isCustomLimited && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] px-4 py-3 text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-2">
+          <Lock className="w-3.5 h-3.5 text-[#3B5BDB] dark:text-[#7493FF]" aria-hidden="true" />
+          <span>
+            Profile scope active: showing assigned courses (
+            {activeUser.courseIds.length > 0 ? activeUser.courseIds.join(', ') : 'All courses'})
+            {!canViewVideos ? ' · Video playback disabled' : ''}
+            {!canSaveOffline ? ' · Offline saving disabled' : ''}
+          </span>
+        </div>
+      )}
+
       {canAuthor && showCreate && (
         <form
-          onSubmit={handleCreate}
+          onSubmit={(e) => void handleCreate(e)}
           className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-4"
         >
           <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-            Publish learning material
+            Publish learning material or protected video course
           </h2>
+
+          {uploadError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3.5 py-2 text-xs text-red-800 dark:text-red-300"
+            >
+              {uploadError}
+            </div>
+          )}
+
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="sm:col-span-2">
               <label htmlFor="cnt-title" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -182,6 +304,7 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
                 onChange={(e) => setKind(e.target.value as ContentKind)}
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
               >
+                {canAdmin && <option value="video">Protected video (No download)</option>}
                 <option value="lesson">Lesson plan</option>
                 <option value="course">Course</option>
                 <option value="homework">Homework</option>
@@ -198,11 +321,85 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
                 onChange={(e) => setCourseName(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
               >
-                {COURSES.map((c) => (
+                {availableCourses.map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
               </select>
             </div>
+
+            {kind === 'video' ? (
+              <>
+                <div className="sm:col-span-2">
+                  <label htmlFor="cnt-video-file" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Upload protected video file (MP4, WebM, Ogg · max 60 MB)
+                  </label>
+                  <label
+                    htmlFor="cnt-video-file"
+                    className="flex items-center gap-2 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer"
+                  >
+                    <Upload className="w-4 h-4 shrink-0 text-[#3B5BDB]" aria-hidden="true" />
+                    <span className="truncate">
+                      {videoFile
+                        ? `${videoFile.name} (${(videoFile.size / (1024 * 1024)).toFixed(1)} MB)`
+                        : 'Choose .mp4 / .webm / .ogg file (or use vault sample)'}
+                    </span>
+                    <input
+                      id="cnt-video-file"
+                      type="file"
+                      accept="video/mp4,video/webm,video/ogg"
+                      onChange={(e) => setVideoFile(e.target.files?.[0] || null)}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+
+                <div>
+                  <label htmlFor="cnt-video-preset" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Or vault stream source
+                  </label>
+                  <select
+                    id="cnt-video-preset"
+                    value={presetVideoId}
+                    disabled={Boolean(videoFile)}
+                    onChange={(e) => setPresetVideoId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                  >
+                    {VAULT_PRESET_VIDEOS.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="cnt-duration" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Duration label
+                  </label>
+                  <input
+                    id="cnt-duration"
+                    value={videoDurationLabel}
+                    onChange={(e) => setVideoDurationLabel(e.target.value)}
+                    placeholder="08:40"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </>
+            ) : (
+              <div>
+                <label htmlFor="cnt-due" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Due date (optional)
+                </label>
+                <input
+                  id="cnt-due"
+                  type="date"
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+            )}
+
             <div>
               <label htmlFor="cnt-region" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Target region
@@ -219,19 +416,8 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
                 ))}
               </select>
             </div>
-            <div>
-              <label htmlFor="cnt-due" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Due date (optional)
-              </label>
-              <input
-                id="cnt-due"
-                type="date"
-                value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
-              />
-            </div>
-            <div className="sm:col-span-2">
+
+            <div className="sm:col-span-2 lg:col-span-3">
               <label htmlFor="cnt-summary" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Summary
               </label>
@@ -243,6 +429,7 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
               />
             </div>
+
             <div className="sm:col-span-2 lg:col-span-4">
               <label htmlFor="cnt-body" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Lesson notes / instructions
@@ -252,11 +439,12 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
                 rows={3}
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
-                placeholder="Write step-by-step instructions available offline…"
+                placeholder="Write step-by-step instructions or study notes…"
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
               />
             </div>
           </div>
+
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -267,9 +455,10 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#3B5BDB] text-white hover:bg-[#324FC4] cursor-pointer"
+              disabled={uploading}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#3B5BDB] text-white hover:bg-[#324FC4] disabled:opacity-50 cursor-pointer"
             >
-              Publish item
+              {uploading ? 'Uploading to vault…' : 'Publish item'}
             </button>
           </div>
         </form>
@@ -278,7 +467,7 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
       {/* Filters */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 self-start">
-          {(['all', 'course', 'lesson', 'homework', 'quiz'] as const).map((k) => (
+          {(['all', 'video', 'course', 'lesson', 'homework', 'quiz'] as const).map((k) => (
             <button
               key={k}
               type="button"
@@ -289,7 +478,7 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
                   : 'text-slate-600 dark:text-slate-400'
               }`}
             >
-              {k === 'all' ? 'All' : k.charAt(0).toUpperCase() + k.slice(1)}
+              {k === 'all' ? 'All' : k === 'video' ? 'Video courses' : k.charAt(0).toUpperCase() + k.slice(1)}
             </button>
           ))}
         </div>
@@ -307,84 +496,111 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
         </div>
       </div>
 
-      {/* Content table / cards */}
-      <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
-        {visibleItems.map((item) => (
-          <article
-            key={item.id}
-            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 flex flex-col justify-between"
-          >
-            <div>
-              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                <span>
-                  {item.kind.charAt(0).toUpperCase() + item.kind.slice(1)} · {item.courseName}
-                </span>
-                <span
-                  className={
-                    item.status === 'published'
-                      ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                      : 'text-amber-600 dark:text-amber-400 font-semibold'
-                  }
-                >
-                  {item.status.charAt(0).toUpperCase() + item.status.slice(1)}
-                </span>
-              </div>
-              <h2 className="mt-2.5 text-base font-bold text-slate-900 dark:text-slate-100">
-                {item.title}
-              </h2>
-              <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                {item.summary}
-              </p>
-              <div className="mt-3 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                {item.views.toLocaleString()} views · {item.completions.toLocaleString()} completed
-                {item.dueDate ? ` · Due ${item.dueDate}` : ''}
-              </div>
-            </div>
+      {/* Content cards */}
+      {visibleItems.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+          No content modules match your current filter or assigned courses.
+        </div>
+      ) : (
+        <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {visibleItems.map((item) => {
+            const isVideo = item.kind === 'video';
+            const streamOnly = Boolean(item.noDownload || isVideo);
+            return (
+              <article
+                key={item.id}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 flex flex-col justify-between"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="inline-flex items-center gap-1.5">
+                      {isVideo && <Video className="w-3.5 h-3.5 text-[#3B5BDB] dark:text-[#7493FF]" aria-hidden="true" />}
+                      {isVideo ? 'Video course' : item.kind.charAt(0).toUpperCase() + item.kind.slice(1)} · {item.courseName}
+                    </span>
+                    <span
+                      className={
+                        item.status === 'published'
+                          ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                          : 'text-amber-600 dark:text-amber-400 font-semibold'
+                      }
+                    >
+                      {item.status.charAt(0).toUpperCase() + item.status.slice(1)}
+                    </span>
+                  </div>
+                  <h2 className="mt-2.5 text-base font-bold text-slate-900 dark:text-slate-100">
+                    {item.title}
+                  </h2>
+                  <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {item.summary}
+                  </p>
+                  <div className="mt-3 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {item.views.toLocaleString()} views · {item.completions.toLocaleString()} completed
+                    {item.videoDurationLabel ? ` · ${item.videoDurationLabel}` : ''}
+                    {item.dueDate ? ` · Due ${item.dueDate}` : ''}
+                  </div>
+                </div>
 
-            <div className="mt-5 flex items-center gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => handleOpen(item)}
-                className="flex-1 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3 py-2 text-xs font-semibold transition-colors cursor-pointer"
-              >
-                {item.kind === 'quiz' ? 'Open quiz' : 'Read module'}
-              </button>
-              <button
-                type="button"
-                onClick={() => onToggleOffline(item.id)}
-                aria-label={item.offlineSaved ? `Remove ${item.title} from offline cache` : `Save ${item.title} offline`}
-                title={item.offlineSaved ? 'Saved offline' : 'Save offline'}
-                className={`p-2 rounded-lg border transition-colors cursor-pointer ${
-                  item.offlineSaved
-                    ? 'border-[#3B5BDB] text-[#3B5BDB] dark:text-[#6384FF] bg-blue-50 dark:bg-blue-950/40'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800'
-                }`}
-              >
-                {item.offlineSaved ? <BookmarkCheck className="w-4 h-4" /> : <Bookmark className="w-4 h-4" />}
-              </button>
-              {canAuthor && (
-                <>
+                <div className="mt-5 flex items-center gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                   <button
                     type="button"
-                    onClick={() => onToggleStatus(item.id)}
-                    className="px-2.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    onClick={() => handleOpen(item)}
+                    className="flex-1 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3 py-2 text-xs font-semibold transition-colors cursor-pointer"
                   >
-                    {item.status === 'published' ? 'Draft' : 'Publish'}
+                    {isVideo ? 'Watch stream' : item.kind === 'quiz' ? 'Open quiz' : 'Read module'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteContent(item.id)}
-                    aria-label={`Delete ${item.title}`}
-                    className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </>
-              )}
-            </div>
-          </article>
-        ))}
-      </div>
+
+                  {streamOnly || !canSaveOffline ? (
+                    <span
+                      title={
+                        streamOnly
+                          ? 'Stream-only protected video — downloading disabled'
+                          : 'Offline download disabled by profile limit'
+                      }
+                      className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500"
+                    >
+                      <Lock className="w-4 h-4" aria-hidden="true" />
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onToggleOffline(item.id)}
+                      aria-label={item.offlineSaved ? `Remove ${item.title} from offline cache` : `Save ${item.title} offline`}
+                      title={item.offlineSaved ? 'Saved offline' : 'Save offline'}
+                      className={`p-2 rounded-lg border transition-colors cursor-pointer ${
+                        item.offlineSaved
+                          ? 'border-[#3B5BDB] text-[#3B5BDB] dark:text-[#6384FF] bg-blue-50 dark:bg-blue-950/40'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {item.offlineSaved ? <BookmarkCheck className="w-4 h-4" /> : <Bookmark className="w-4 h-4" />}
+                    </button>
+                  )}
+
+                  {canAuthor && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onToggleStatus(item.id)}
+                        className="px-2.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        {item.status === 'published' ? 'Draft' : 'Publish'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteContent(item.id)}
+                        aria-label={`Delete ${item.title}`}
+                        className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
 
       {/* Submissions & Teacher Feedback panel */}
       {canAuthor && (
@@ -439,15 +655,15 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
         </section>
       )}
 
-      {/* Content Reader / Quiz Modal */}
+      {/* Content Reader / Protected Video Player / Quiz Modal */}
       {selectedItem && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="reader-title"
         >
-          <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131C31] p-6">
+          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131C31] p-6">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -466,6 +682,20 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {selectedItem.kind === 'video' && selectedItem.videoId && (
+              <div className="mt-4">
+                <ProtectedVideoPlayer
+                  videoId={selectedItem.videoId}
+                  title={selectedItem.title}
+                  durationLabel={selectedItem.videoDurationLabel}
+                  viewerLabel={viewerLabel}
+                  canViewVideos={canViewVideos}
+                  watermarkEnabled={watermarkEnabled}
+                  vaultEnabled={vaultAddonEnabled}
+                />
+              </div>
+            )}
 
             <div className="mt-4 text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
               {selectedItem.body}
