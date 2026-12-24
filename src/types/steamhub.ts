@@ -1086,7 +1086,9 @@ export interface TransportStudentRecord {
   lat: number;
   lng: number;
   branchId?: string;
-  status: 'created' | 'collected' | 'not_collected' | 'absent';
+  avatarEmoji?: string;
+  avatarUrl?: string;
+  status: 'created' | 'collected' | 'not_collected' | 'dropped_off' | 'absent';
   lastUpdatedAt?: string;
   geofenceAlerted?: boolean;
 }

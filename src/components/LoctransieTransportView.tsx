@@ -16,6 +16,8 @@ import {
   CalendarX2,
   CheckCircle2,
   LocateFixed,
+  Home,
+  X,
 } from 'lucide-react';
 import type {
   RoleKey,
@@ -26,14 +28,20 @@ import type {
 } from '../types/steamhub';
 import { getLinkedLearnerIds, isAdminRole } from '../utils/rbac';
 import { detectChatContactInfo } from '../utils/chatSecurity';
-import { findApproachingStudents } from '../utils/freeTierFeatures';
+import {
+  findApproachingStudents,
+  getStudentInitials,
+  shouldShowStudentAvatarOnMap,
+} from '../utils/freeTierFeatures';
+
+const AVATAR_EMOJIS = ['👧', '👦', '🧑', '👩', '🌟', '🚀', '🤖', '🎒'];
 
 export const DEFAULT_TRANSPORT_STUDENTS: TransportStudentRecord[] = [
-  { id: 's-1', learnerId: 'u-lrn-1', name: 'Ava Mokoena', grade: 'Grade 6', address: '55 Sunnyside Ave, Pretoria', lat: -25.7540, lng: 28.2210, status: 'not_collected' },
-  { id: 's-2', name: 'Khumalo Dlamini', grade: 'Grade 8', address: '14 Arcadia Street, Pretoria', lat: -25.7450, lng: 28.2310, status: 'collected' },
-  { id: 's-3', name: 'Zola Mthembu', grade: 'Grade 9', address: '22 Lynwood Road, Pretoria', lat: -25.7495, lng: 28.2360, status: 'not_collected' },
-  { id: 's-4', name: 'Thabo Naidoo', grade: 'Grade 7', address: '8 University Estate, Pretoria', lat: -25.7400, lng: 28.2200, status: 'collected' },
-  { id: 's-5', name: 'Lethabo Khumalo', grade: 'Grade 10', address: '101 Hatfield Road, Pretoria', lat: -25.7640, lng: 28.2500, status: 'created' },
+  { id: 's-1', learnerId: 'u-learner-1', name: 'Ava Mokoena', grade: 'Grade 6', address: '55 Sunnyside Ave, Pretoria', lat: -25.7540, lng: 28.2210, avatarEmoji: '👧', status: 'not_collected' },
+  { id: 's-2', name: 'Khumalo Dlamini', grade: 'Grade 8', address: '14 Arcadia Street, Pretoria', lat: -25.7450, lng: 28.2310, avatarEmoji: '👦', status: 'collected' },
+  { id: 's-3', name: 'Zola Mthembu', grade: 'Grade 9', address: '22 Lynwood Road, Pretoria', lat: -25.7495, lng: 28.2360, avatarEmoji: '🧑', status: 'not_collected' },
+  { id: 's-4', name: 'Thabo Naidoo', grade: 'Grade 7', address: '8 University Estate, Pretoria', lat: -25.7400, lng: 28.2200, avatarEmoji: '🚀', status: 'dropped_off' },
+  { id: 's-5', name: 'Lethabo Khumalo', grade: 'Grade 10', address: '101 Hatfield Road, Pretoria', lat: -25.7640, lng: 28.2500, avatarEmoji: '🤖', status: 'absent' },
 ];
 
 interface LoctransieTransportViewProps {
@@ -89,7 +97,8 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
   const [alertedIds, setAlertedIds] = useState<Record<string, boolean>>({});
   const watchIdRef = useRef<number | null>(null);
 
-  const [filterStatus, setFilterStatus] = useState<'all' | 'created' | 'collected' | 'not_collected' | 'absent'>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'created' | 'collected' | 'not_collected' | 'dropped_off' | 'absent'>('all');
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
 
   // Add student form state
   const [showAddStudent, setShowAddStudent] = useState(false);
@@ -98,6 +107,7 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
   const [newAddress, setNewAddress] = useState('');
   const [newLat, setNewLat] = useState('-25.7460');
   const [newLng, setNewLng] = useState('28.2300');
+  const [newAvatarEmoji, setNewAvatarEmoji] = useState('🎒');
   const [newStatus, setNewStatus] = useState<TransportStudentRecord['status']>('created');
 
   // Parent absence request state
@@ -239,6 +249,7 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
       address: newAddress.trim(),
       lat: parsedLat,
       lng: parsedLng,
+      avatarEmoji: newAvatarEmoji || '🎒',
       status: newStatus,
       lastUpdatedAt: new Date().toISOString(),
     };
@@ -249,15 +260,84 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
     setNotice(`Added ${created.name} to the Loctransie manifest and live map.`);
   };
 
+  const resolveStudentAvatar = (s: TransportStudentRecord) => {
+    const matched = allUsers.find(
+      (u) =>
+        (s.learnerId && u.id === s.learnerId) ||
+        u.displayName.toLowerCase() === s.name.toLowerCase()
+    );
+    return {
+      avatarUrl: s.avatarUrl || matched?.avatarUrl || null,
+      avatarEmoji: s.avatarEmoji || matched?.avatarEmoji || '',
+    };
+  };
+
+  const statusMeta = (status: TransportStudentRecord['status']) => {
+    switch (status) {
+      case 'collected':
+        return {
+          label: 'On Bus (Hidden)',
+          shortBadge: 'On Bus',
+          ringClass: 'ring-emerald-500 border-emerald-600 bg-emerald-50',
+          badgeClass: 'bg-emerald-600 text-white',
+          pillClass: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
+        };
+      case 'dropped_off':
+        return {
+          label: 'Dropped Off Home',
+          shortBadge: 'Home',
+          ringClass: 'ring-teal-500 border-teal-600 bg-teal-50',
+          badgeClass: 'bg-teal-600 text-white',
+          pillClass: 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300',
+        };
+      case 'absent':
+        return {
+          label: 'Sick / Absent (Home)',
+          shortBadge: 'Sick',
+          ringClass: 'ring-rose-500 border-rose-600 bg-rose-50',
+          badgeClass: 'bg-rose-600 text-white',
+          pillClass: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+        };
+      case 'not_collected':
+        return {
+          label: 'Awaiting Pickup',
+          shortBadge: 'Wait',
+          ringClass: 'ring-amber-500 border-amber-500 bg-amber-50',
+          badgeClass: 'bg-amber-600 text-white',
+          pillClass: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
+        };
+      default:
+        return {
+          label: 'Scheduled',
+          shortBadge: 'Stop',
+          ringClass: 'ring-blue-500 border-blue-500 bg-blue-50',
+          badgeClass: 'bg-blue-600 text-white',
+          pillClass: 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300',
+        };
+    }
+  };
+
   const handleUpdateStudentStatus = (id: string, status: TransportStudentRecord['status']) => {
     const target = students.find((s) => s.id === id);
     setStudents((prev) =>
       prev.map((s) => (s.id === id ? { ...s, status, lastUpdatedAt: new Date().toISOString() } : s))
     );
+    if (status === 'collected' && selectedStudentId === id) {
+      setSelectedStudentId(null);
+    }
     if (target) {
+      const actionNote =
+        status === 'collected'
+          ? 'collected onto Bus #3 (avatar removed from map)'
+          : status === 'dropped_off'
+          ? 'dropped off safely at home (avatar restored on map)'
+          : status === 'absent'
+          ? 'marked sick/absent (avatar stays home on map)'
+          : 'marked awaiting pickup';
+      setNotice(`${target.name} ${actionNote}.`);
       onDispatchAlert?.(
         `Transport status: ${target.name}`,
-        `${target.name} marked as ${status.replace('_', ' ')} on Bus #3.`,
+        `${target.name} ${actionNote}.`,
         status === 'absent' ? 'warning' : 'success'
       );
     }
@@ -313,11 +393,16 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
   };
 
   const filteredStudents = students.filter((s) => filterStatus === 'all' || s.status === filterStatus);
+  const visibleMapStudents = filteredStudents.filter((s) => shouldShowStudentAvatarOnMap(s.status));
+  const selectedStudent = selectedStudentId
+    ? students.find((s) => s.id === selectedStudentId && shouldShowStudentAvatarOnMap(s.status)) || null
+    : null;
 
   const counts = {
     created: students.filter((s) => s.status === 'created').length,
     collected: students.filter((s) => s.status === 'collected').length,
     not_collected: students.filter((s) => s.status === 'not_collected').length,
+    dropped_off: students.filter((s) => s.status === 'dropped_off').length,
     absent: students.filter((s) => s.status === 'absent').length,
   };
 
@@ -472,6 +557,15 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
                   </button>
                   <button
                     type="button"
+                    onClick={() => handleUpdateStudentStatus(s.id, 'dropped_off')}
+                    className={`px-3 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+                      s.status === 'dropped_off' ? 'bg-teal-600 text-white' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                    }`}
+                  >
+                    Dropped Off
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleUpdateStudentStatus(s.id, 'not_collected')}
                     className={`px-3 py-2 rounded-lg text-xs font-bold cursor-pointer ${
                       s.status === 'not_collected' ? 'bg-amber-600 text-white' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
@@ -486,7 +580,7 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
                       s.status === 'absent' ? 'bg-rose-600 text-white' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
                     }`}
                   >
-                    Absent
+                    Sick / Home
                   </button>
                 </div>
               </div>
@@ -545,9 +639,10 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-slate-900 dark:text-slate-100"
               >
                 <option value="created">Created (Manifest)</option>
-                <option value="collected">Collected Onboard</option>
+                <option value="collected">Collected (Hidden on Map)</option>
                 <option value="not_collected">Not Collected Yet</option>
-                <option value="absent">Absent</option>
+                <option value="dropped_off">Dropped Off Home</option>
+                <option value="absent">Sick / Absent (Stays Home)</option>
               </select>
             </div>
             <div>
@@ -567,6 +662,26 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
                 onChange={(e) => setNewLng(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-slate-900 dark:text-slate-100"
               />
+            </div>
+            <div className="sm:col-span-2">
+              <span className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Map Avatar Icon</span>
+              <div className="flex flex-wrap gap-1.5">
+                {AVATAR_EMOJIS.map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => setNewAvatarEmoji(em)}
+                    className={`w-8 h-8 rounded-full border text-sm flex items-center justify-center cursor-pointer ${
+                      newAvatarEmoji === em
+                        ? 'border-[#3B5BDB] bg-blue-50 dark:bg-blue-950/60 ring-2 ring-[#3B5BDB]/30'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                    }`}
+                    aria-label={`Choose avatar ${em}`}
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
@@ -588,7 +703,7 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
       )}
 
       {/* Stats KPI band */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <button
           type="button"
           onClick={() => setFilterStatus(filterStatus === 'created' ? 'all' : 'created')}
@@ -596,18 +711,8 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
             filterStatus === 'created' ? 'border-[#3B5BDB] ring-2 ring-[#3B5BDB]/20' : 'border-slate-200 dark:border-slate-800 hover:border-blue-400'
           }`}
         >
-          <div className="text-xs font-medium text-slate-500">Created (Manifest)</div>
+          <div className="text-xs font-medium text-slate-500">Scheduled</div>
           <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">{counts.created}</div>
-        </button>
-        <button
-          type="button"
-          onClick={() => setFilterStatus(filterStatus === 'collected' ? 'all' : 'collected')}
-          className={`text-left rounded-xl border bg-white dark:bg-[#131C31] p-4 cursor-pointer transition-colors ${
-            filterStatus === 'collected' ? 'border-emerald-500 ring-2 ring-emerald-500/20' : 'border-slate-200 dark:border-slate-800 hover:border-emerald-400'
-          }`}
-        >
-          <div className="text-xs font-medium text-emerald-600 dark:text-emerald-400">Collected Onboard</div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300">{counts.collected}</div>
         </button>
         <button
           type="button"
@@ -616,8 +721,28 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
             filterStatus === 'not_collected' ? 'border-amber-500 ring-2 ring-amber-500/20' : 'border-slate-200 dark:border-slate-800 hover:border-amber-400'
           }`}
         >
-          <div className="text-xs font-medium text-amber-600 dark:text-amber-400">Not Collected</div>
+          <div className="text-xs font-medium text-amber-600 dark:text-amber-400">Awaiting Pickup</div>
           <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-amber-700 dark:text-amber-300">{counts.not_collected}</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => setFilterStatus(filterStatus === 'collected' ? 'all' : 'collected')}
+          className={`text-left rounded-xl border bg-white dark:bg-[#131C31] p-4 cursor-pointer transition-colors ${
+            filterStatus === 'collected' ? 'border-emerald-500 ring-2 ring-emerald-500/20' : 'border-slate-200 dark:border-slate-800 hover:border-emerald-400'
+          }`}
+        >
+          <div className="text-xs font-medium text-emerald-600 dark:text-emerald-400">On Bus (Hidden)</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300">{counts.collected}</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => setFilterStatus(filterStatus === 'dropped_off' ? 'all' : 'dropped_off')}
+          className={`text-left rounded-xl border bg-white dark:bg-[#131C31] p-4 cursor-pointer transition-colors ${
+            filterStatus === 'dropped_off' ? 'border-teal-500 ring-2 ring-teal-500/20' : 'border-slate-200 dark:border-slate-800 hover:border-teal-400'
+          }`}
+        >
+          <div className="text-xs font-medium text-teal-600 dark:text-teal-400">Dropped Off Home</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-teal-700 dark:text-teal-300">{counts.dropped_off}</div>
         </button>
         <button
           type="button"
@@ -626,7 +751,7 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
             filterStatus === 'absent' ? 'border-rose-500 ring-2 ring-rose-500/20' : 'border-slate-200 dark:border-slate-800 hover:border-rose-400'
           }`}
         >
-          <div className="text-xs font-medium text-rose-600 dark:text-rose-400">Absent</div>
+          <div className="text-xs font-medium text-rose-600 dark:text-rose-400">Sick / Absent</div>
           <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-rose-700 dark:text-rose-300">{counts.absent}</div>
         </button>
       </div>
@@ -685,14 +810,51 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
                   <AdvancedMarker position={driverPos} title="Bus #3 (Driver Live GPS)">
                     <Pin background="#2563EB" glyphColor="#FFFFFF" borderColor="#1E40AF" />
                   </AdvancedMarker>
-                  {filteredStudents.map((s) => {
-                    let pinBg = '#D97706';
-                    if (s.status === 'collected') pinBg = '#059669';
-                    if (s.status === 'absent') pinBg = '#DC2626';
-                    if (s.status === 'created') pinBg = '#3B82F6';
+                  {visibleMapStudents.map((s) => {
+                    const meta = statusMeta(s.status);
+                    const { avatarUrl, avatarEmoji } = resolveStudentAvatar(s);
+                    const firstName = s.name.split(' ')[0];
                     return (
-                      <AdvancedMarker key={s.id} position={{ lat: s.lat, lng: s.lng }} title={`${s.name} (${s.status})`}>
-                        <Pin background={pinBg} glyphColor="#FFFFFF" borderColor="#0F172A" />
+                      <AdvancedMarker
+                        key={s.id}
+                        position={{ lat: s.lat, lng: s.lng }}
+                        title={`${s.name} — ${meta.label}`}
+                        onClick={() => setSelectedStudentId(s.id)}
+                      >
+                        <div className="relative flex flex-col items-center cursor-pointer transition-transform hover:scale-110">
+                          <div
+                            className={`relative w-11 h-11 rounded-full border-2 ring-2 shadow-lg flex items-center justify-center overflow-hidden ${meta.ringClass}`}
+                          >
+                            {avatarUrl ? (
+                              <img
+                                src={avatarUrl}
+                                alt={s.name}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover object-top"
+                              />
+                            ) : (
+                              <span className="text-lg leading-none select-none font-bold text-slate-800">
+                                {avatarEmoji || getStudentInitials(s.name)}
+                              </span>
+                            )}
+                          </div>
+                          {(s.status === 'dropped_off' || s.status === 'absent') && (
+                            <span
+                              className={`absolute -top-1 -right-1 w-5 h-5 rounded-full border border-white flex items-center justify-center shadow ${meta.badgeClass}`}
+                              aria-hidden="true"
+                            >
+                              <Home className="w-3 h-3" />
+                            </span>
+                          )}
+                          <span className="mt-1 px-1.5 py-0.5 rounded-full bg-white/95 border border-slate-200 shadow-sm text-[10px] font-bold text-slate-900 whitespace-nowrap leading-none">
+                            {firstName}
+                            {s.status === 'absent'
+                              ? ' · Sick'
+                              : s.status === 'dropped_off'
+                              ? ' · Home'
+                              : ''}
+                          </span>
+                        </div>
                       </AdvancedMarker>
                     );
                   })}
@@ -706,19 +868,84 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
                     Google Maps API key not yet loaded in this environment
                   </p>
                   <p className="text-[11px] text-slate-500 font-mono">
-                    Bus #3: {driverPos.lat.toFixed(4)}, {driverPos.lng.toFixed(4)} · {counts.collected} Collected · {counts.not_collected} Pending · {counts.absent} Absent
+                    Bus #3: {driverPos.lat.toFixed(4)}, {driverPos.lng.toFixed(4)} · {visibleMapStudents.length} avatars at home · {counts.collected} onboard
                   </p>
                 </div>
+              </div>
+            )}
+
+            {selectedStudent && (
+              <div className="absolute bottom-3 left-3 right-3 sm:right-auto sm:w-80 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-[#131C31]/95 backdrop-blur p-3.5 shadow-xl space-y-2 z-10">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {(() => {
+                      const av = resolveStudentAvatar(selectedStudent);
+                      const meta = statusMeta(selectedStudent.status);
+                      return (
+                        <div className={`w-10 h-10 rounded-full border-2 ring-1 flex items-center justify-center overflow-hidden shrink-0 ${meta.ringClass}`}>
+                          {av.avatarUrl ? (
+                            <img src={av.avatarUrl} alt={selectedStudent.name} referrerPolicy="no-referrer" className="w-full h-full object-cover object-top" />
+                          ) : (
+                            <span className="text-base font-bold text-slate-800">{av.avatarEmoji || getStudentInitials(selectedStudent.name)}</span>
+                          )}
+                        </div>
+                      );
+                    })()}
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">{selectedStudent.name}</div>
+                      <div className="text-[11px] text-slate-500 truncate">{selectedStudent.grade} · {selectedStudent.address}</div>
+                      <div className="mt-0.5 inline-block text-[10px] font-semibold text-slate-700 dark:text-slate-300">
+                        {statusMeta(selectedStudent.status).label}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close student map card"
+                    onClick={() => setSelectedStudentId(null)}
+                    className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {canAdmin && (
+                  <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateStudentStatus(selectedStudent.id, 'collected')}
+                      className="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-semibold cursor-pointer"
+                    >
+                      Collect (Hide)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateStudentStatus(selectedStudent.id, 'dropped_off')}
+                      className="px-2 py-1 rounded bg-teal-600 text-white text-[10px] font-semibold cursor-pointer"
+                    >
+                      Drop Off Home
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateStudentStatus(selectedStudent.id, 'absent')}
+                      className="px-2 py-1 rounded bg-rose-600 text-white text-[10px] font-semibold cursor-pointer"
+                    >
+                      Sick / Home
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 pt-1">
-            <div className="flex flex-wrap items-center gap-4">
-              <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-blue-600 inline-block" /> Bus #3 (Driver)</span>
-              <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-emerald-600 inline-block" /> Collected</span>
-              <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-amber-500 inline-block" /> Not Collected</span>
-              <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-rose-600 inline-block" /> Absent</span>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-blue-600 inline-block" /> Bus #3</span>
+              <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full border-2 border-amber-500 inline-block" /> Awaiting Pickup</span>
+              <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full border-2 border-teal-600 inline-block" /> Dropped Off Home</span>
+              <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full border-2 border-rose-600 inline-block" /> Sick / Stays Home</span>
+              <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+                On Bus ({counts.collected}) hidden from map
+              </span>
             </div>
             <div className="font-mono text-[11px]">{gpsStatusNote}</div>
           </div>
@@ -738,69 +965,85 @@ export const LoctransieTransportView: React.FC<LoctransieTransportViewProps> = (
               className="rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2 py-1 text-[11px]"
             >
               <option value="all">Filter: All</option>
-              <option value="created">Created</option>
-              <option value="collected">Collected</option>
-              <option value="not_collected">Not Collected</option>
-              <option value="absent">Absent</option>
+              <option value="created">Scheduled</option>
+              <option value="not_collected">Awaiting Pickup</option>
+              <option value="collected">On Bus (Hidden)</option>
+              <option value="dropped_off">Dropped Off Home</option>
+              <option value="absent">Sick / Absent</option>
             </select>
           </div>
 
           <div className="space-y-3 flex-1 max-h-[440px] overflow-y-auto pr-1">
-            {filteredStudents.map((s) => (
-              <div key={s.id} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 p-3.5 space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100">{s.name}</div>
-                    <div className="text-[11px] text-slate-500">{s.grade} · {s.address}</div>
+            {filteredStudents.map((s) => {
+              const av = resolveStudentAvatar(s);
+              const meta = statusMeta(s.status);
+              return (
+                <div key={s.id} className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 p-3.5 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className={`w-9 h-9 rounded-full border-2 ring-1 flex items-center justify-center overflow-hidden shrink-0 ${meta.ringClass}`}>
+                        {av.avatarUrl ? (
+                          <img src={av.avatarUrl} alt={s.name} referrerPolicy="no-referrer" className="w-full h-full object-cover object-top" />
+                        ) : (
+                          <span className="text-sm font-bold text-slate-800">{av.avatarEmoji || getStudentInitials(s.name)}</span>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">{s.name}</div>
+                        <div className="text-[11px] text-slate-500 truncate">{s.grade} · {s.address}</div>
+                        <div className="text-[10px] text-slate-400">
+                          {shouldShowStudentAvatarOnMap(s.status) ? 'Avatar visible at home' : 'Hidden from map (on bus)'}
+                        </div>
+                      </div>
+                    </div>
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase whitespace-nowrap shrink-0 ${meta.pillClass}`}>
+                      {meta.shortBadge}
+                    </span>
                   </div>
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase whitespace-nowrap ${
-                      s.status === 'collected'
-                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                        : s.status === 'not_collected'
-                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                        : s.status === 'absent'
-                        ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
-                        : 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
-                    }`}
-                  >
-                    {s.status.replace('_', ' ')}
-                  </span>
-                </div>
 
-                {canAdmin && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => handleUpdateStudentStatus(s.id, 'collected')}
-                      className={`px-2 py-1 rounded text-[10px] font-semibold cursor-pointer ${
-                        s.status === 'collected' ? 'bg-emerald-600 text-white' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      Collected
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleUpdateStudentStatus(s.id, 'not_collected')}
-                      className={`px-2 py-1 rounded text-[10px] font-semibold cursor-pointer ${
-                        s.status === 'not_collected' ? 'bg-amber-600 text-white' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      Pending
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleUpdateStudentStatus(s.id, 'absent')}
-                      className={`px-2 py-1 rounded text-[10px] font-semibold cursor-pointer ${
-                        s.status === 'absent' ? 'bg-rose-600 text-white' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      Absent
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
+                  {canAdmin && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateStudentStatus(s.id, 'collected')}
+                        className={`px-2 py-1 rounded text-[10px] font-semibold cursor-pointer ${
+                          s.status === 'collected' ? 'bg-emerald-600 text-white' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        Collected
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateStudentStatus(s.id, 'dropped_off')}
+                        className={`px-2 py-1 rounded text-[10px] font-semibold cursor-pointer ${
+                          s.status === 'dropped_off' ? 'bg-teal-600 text-white' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        Dropped Off
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateStudentStatus(s.id, 'not_collected')}
+                        className={`px-2 py-1 rounded text-[10px] font-semibold cursor-pointer ${
+                          s.status === 'not_collected' ? 'bg-amber-600 text-white' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        Pending
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateStudentStatus(s.id, 'absent')}
+                        className={`px-2 py-1 rounded text-[10px] font-semibold cursor-pointer ${
+                          s.status === 'absent' ? 'bg-rose-600 text-white' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        Sick / Home
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>

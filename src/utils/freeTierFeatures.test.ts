@@ -6,10 +6,12 @@ import {
   estimateEtaMinutes,
   findApproachingStudents,
   getOnboardingChecklistForRole,
+  getStudentInitials,
   getUpcomingDeadlines,
   haversineDistanceKm,
   isWithinQuietHours,
   sanitizeSubdomainSlug,
+  shouldShowStudentAvatarOnMap,
 } from './freeTierFeatures';
 import type { ContentItem, TransportStudentRecord, UserRecord } from '../types/steamhub';
 
@@ -94,11 +96,23 @@ test('buildParentWeeklyDigest aggregates child metrics and onboarding progress c
   assert.equal(digest.quizAveragePct, 90);
   assert.equal(digest.outstandingZar, 650);
   assert.equal(digest.attendancePresentCount, 1);
-  assert.equal(digest.transportStatus, 'Marked absent today');
+  assert.equal(digest.transportStatus, 'Sick / Absent (stays home)');
 
   const checklist = getOnboardingChecklistForRole('teacher');
   const prog = computeChecklistProgress(checklist, { [checklist[0].id]: true });
   assert.equal(prog.completed, 1);
   assert.equal(prog.total, checklist.length);
   assert.equal(prog.percent, Math.round((1 / checklist.length) * 100));
+});
+
+test('shouldShowStudentAvatarOnMap hides collected students and keeps dropped off or sick students home', () => {
+  assert.equal(shouldShowStudentAvatarOnMap('created'), true);
+  assert.equal(shouldShowStudentAvatarOnMap('not_collected'), true);
+  assert.equal(shouldShowStudentAvatarOnMap('collected'), false);
+  assert.equal(shouldShowStudentAvatarOnMap('dropped_off'), true);
+  assert.equal(shouldShowStudentAvatarOnMap('absent'), true);
+
+  assert.equal(getStudentInitials('Ava Mokoena'), 'AM');
+  assert.equal(getStudentInitials('Zola'), 'ZO');
+  assert.equal(getStudentInitials(''), 'ST');
 });

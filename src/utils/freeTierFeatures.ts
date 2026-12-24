@@ -62,6 +62,28 @@ export function findApproachingStudents(
     .sort((a, b) => a.distanceKm - b.distanceKm);
 }
 
+/**
+ * Student avatar visibility rule on Loctransie live map:
+ * - Collected (onboard bus): hidden (disappears from home location)
+ * - Dropped off home, awaiting pickup, created, or absent/sick: visible at home location
+ */
+export function shouldShowStudentAvatarOnMap(
+  status: TransportStudentRecord['status']
+): boolean {
+  return status !== 'collected';
+}
+
+/** Extract 1-2 character initials from a student's full name for avatar fallback. */
+export function getStudentInitials(name: string): string {
+  const parts = (name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'ST';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 /** Normalize a branch subdomain slug into DNS-safe lowercase characters. */
 export function sanitizeSubdomainSlug(raw: string): string {
   return (raw || '')
@@ -199,7 +221,8 @@ export function buildParentWeeklyDigest(params: {
     created: 'Scheduled on manifest',
     collected: 'Collected onboard',
     not_collected: 'Awaiting pickup',
-    absent: 'Marked absent today',
+    dropped_off: 'Dropped off home',
+    absent: 'Sick / Absent (stays home)',
   };
   const deadlines = getUpcomingDeadlines(content, refDate).filter(
     (d) => d.daysUntil >= 0 && d.daysUntil <= 7
