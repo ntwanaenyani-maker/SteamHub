@@ -41,6 +41,7 @@ const VALID_SECTIONS = new Set<NavSection>([
   'smart_timetable',
   'digital_library',
   'alumni_mentorship',
+  'tutor_marketplace',
   'mobile_app',
   'pages',
   'forms',

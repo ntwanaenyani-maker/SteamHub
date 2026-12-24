@@ -718,6 +718,19 @@ export function createDefaultSiteConfig(): PlatformSettings {
         priceAnnualZar: 1990,
         configSummary: 'Alumni directory, bursaries & STEM mentors',
       },
+      {
+        id: 'addon-tutor-marketplace',
+        name: 'Tutors, Coaches & Big Brother/Sister Charity Network',
+        description:
+          'Find qualified educators, peer tutors, teacher coaches, and sports/PET trainers for paid private lessons, or connect with Big Brother/Sister charity volunteers for foster care children.',
+        category: 'Learning',
+        enabled: true,
+        builtin: true,
+        superAdminOnly: true,
+        priceMonthlyZar: 299,
+        priceAnnualZar: 2990,
+        configSummary: 'Tutor booking, teacher coaching & foster charity network',
+      },
     ],
     updatedAt: now,
   };

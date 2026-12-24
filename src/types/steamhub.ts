@@ -32,6 +32,7 @@ export type NavSection =
   | 'smart_timetable'
   | 'digital_library'
   | 'alumni_mentorship'
+  | 'tutor_marketplace'
   | 'mobile_app'
   | 'pages'
   | 'forms'

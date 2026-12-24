@@ -88,6 +88,7 @@ const SECTION_LABELS: Record<NavSection, string> = {
   smart_timetable: 'Smart Timetable',
   digital_library: 'Digital Library',
   alumni_mentorship: 'Alumni & Mentors',
+  tutor_marketplace: 'Tutors & Volunteers',
   mobile_app: 'Mobile App',
   pages: 'Custom Pages',
   forms: 'Campus Forms',

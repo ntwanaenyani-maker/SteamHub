@@ -113,6 +113,7 @@ import { CanteenWalletView } from './components/CanteenWalletView';
 import { SmartTimetableView } from './components/SmartTimetableView';
 import { DigitalLibraryView } from './components/DigitalLibraryView';
 import { AlumniMentorshipView } from './components/AlumniMentorshipView';
+import { TutorMarketplaceView } from './components/TutorMarketplaceView';
 import {
   AuditLogView,
   BillingView,
@@ -147,6 +148,7 @@ const NAV_META: Record<NavSection, { label: string; icon: React.ComponentType<{ 
   smart_timetable: { label: 'Smart Timetable', icon: CalendarDays },
   digital_library: { label: 'Digital Library', icon: BookOpen },
   alumni_mentorship: { label: 'Alumni & Mentors', icon: GraduationCap },
+  tutor_marketplace: { label: 'Tutors & Volunteers', icon: HeartHandshake },
   mobile_app: { label: 'Mobile App', icon: Smartphone },
   pages: { label: 'Custom Pages', icon: FileText },
   forms: { label: 'Campus Forms', icon: ClipboardList },
@@ -1468,6 +1470,10 @@ function SteamHubApp() {
 
           {section === 'alumni_mentorship' && (
             <AlumniMentorshipView activeUser={activeUser} activeSchool={activeSchool} />
+          )}
+
+          {section === 'tutor_marketplace' && (
+            <TutorMarketplaceView activeUser={activeUser} activeSchool={activeSchool} />
           )}
 
           {section === 'courses' && (
