@@ -464,9 +464,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
         <div className="relative z-10 p-10 flex items-center justify-between">
           <img
-            src="/steam4kids-logo.png"
-            alt="STEAM4Kids"
-            className="h-12 w-auto object-contain drop-shadow-sm"
+            src="/assets/aistudio/BackgroundEraser_20261224_101749522_d487e46b.png"
+            alt="STEAM for kids"
+            className="h-14 w-auto object-contain drop-shadow-sm"
           />
           <span className="text-xs font-medium text-slate-200">
             {effectiveConfig.organizationTagline}
@@ -501,9 +501,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
       <div className="lg:col-span-6 xl:col-span-5 flex flex-col">
         <div className="flex items-center justify-between px-6 py-5 sm:px-10">
           <img
-            src="/steam4kids-logo.png"
-            alt="STEAM4Kids"
-            className="h-10 w-auto lg:hidden object-contain"
+            src="/assets/aistudio/BackgroundEraser_20261224_101749522_d487e46b.png"
+            alt="STEAM for kids"
+            className="h-11 w-auto lg:hidden object-contain"
           />
           <div className="hidden lg:block text-sm font-semibold text-slate-900 dark:text-slate-100">
             {effectiveConfig.brandName}

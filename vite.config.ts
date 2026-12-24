@@ -18,7 +18,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'steam4kids-logo.png',
+          'assets/aistudio/BackgroundEraser_20261224_101749522_d487e46b.png',
         ],
         manifest: {
           id: '/',

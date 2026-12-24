@@ -2,10 +2,12 @@ import React, { useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  BookOpenText,
   Bot,
   Building2,
   CreditCard,
   FileText,
+  Image,
   KeyRound,
   LayoutTemplate,
   MessageSquare,
@@ -42,6 +44,10 @@ import {
   AdminApiIntegrationsTab,
   AdminWhatsAppTab,
 } from './AdminIntegrationsAiTab';
+import {
+  SuperAdminDocumentationTab,
+  SuperAdminReadmeTab,
+} from './SuperAdminDocsAndReadme';
 
 interface AdminSettingsViewProps {
   siteConfig: PlatformSettings;
@@ -64,7 +70,9 @@ type SettingsTab =
   | 'addons'
   | 'pricing'
   | 'general'
-  | 'roles';
+  | 'roles'
+  | 'documentation'
+  | 'readme';
 
 const SECTION_KIND_LABELS: Record<HomePageSection['kind'], string> = {
   highlight: 'Highlight',
@@ -300,6 +308,12 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
             ...(canSuperToggle ? [{ id: 'pricing', label: 'Pricing & Plans', icon: CreditCard }] as const : []),
             { id: 'general', label: 'General', icon: Palette },
             { id: 'roles', label: 'Role Matrix', icon: Users },
+            ...(canSuperToggle
+              ? ([
+                  { id: 'documentation', label: 'App Documentation', icon: Image },
+                  { id: 'readme', label: 'README', icon: BookOpenText },
+                ] as const)
+              : []),
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -2052,6 +2066,12 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
           </div>
         </section>
       )}
+
+      {/* TAB 6: SUPER ADMIN IMAGE-BASED DOCUMENTATION */}
+      {tab === 'documentation' && canSuperToggle && <SuperAdminDocumentationTab />}
+
+      {/* TAB 7: SUPER ADMIN TEXT-ONLY README */}
+      {tab === 'readme' && canSuperToggle && <SuperAdminReadmeTab siteConfig={draft} />}
     </div>
   );
 };

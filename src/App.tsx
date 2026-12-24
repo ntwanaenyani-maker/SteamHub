@@ -684,9 +684,9 @@ function SteamHubApp() {
         <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <img
-              src="/steam4kids-logo.png"
-              alt="STEAM4Kids"
-              className="h-10 w-auto object-contain"
+              src="/assets/aistudio/BackgroundEraser_20261224_101749522_d487e46b.png"
+              alt="STEAM for kids"
+              className="h-11 w-auto max-w-[180px] object-contain"
             />
           </div>
           <button
