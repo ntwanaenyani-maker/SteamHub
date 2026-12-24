@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, Search, Download, UserCheck, UserX, SlidersHorizontal, X, Shield } from 'lucide-react';
 import type {
+  BranchRecord,
   NavSection,
   RegionName,
   RoleKey,
@@ -14,6 +15,7 @@ import {
   ROLE_NAVIGATION,
   canCreateRole,
   isAdminRole,
+  resolveUserBranchId,
 } from '../utils/rbac';
 import { toCsvString } from '../utils/analytics';
 import { downloadCsvFile, formatRelativeTime } from '../utils/storage';
@@ -22,6 +24,8 @@ import { Avatar } from './Avatar';
 
 interface UsersAdminViewProps {
   users: UserRecord[];
+  branches?: BranchRecord[];
+  scopedBranchId?: string;
   apps: SteamApp[];
   availableCourses: string[];
   activeUser: UserRecord;
@@ -32,6 +36,7 @@ interface UsersAdminViewProps {
     email: string;
     role: RoleKey;
     region: Exclude<RegionName, 'All Regions'>;
+    branchId?: string;
     courseIds?: string[];
     appIds?: string[];
     accessPolicy?: UserAccessPolicy;
@@ -61,9 +66,25 @@ const ALL_ROLES: RoleKey[] = [
 const SECTION_LABELS: Record<NavSection, string> = {
   home: 'Home Page',
   overview: 'Overview',
+  school_portal: 'My School',
+  branches: 'Branches',
   analytics: 'Analytics',
   hub: 'Innovator Hub',
   content: 'Content Library',
+  courses: 'Online Courses',
+  live_classes: 'Live Classes',
+  attendance: 'QR Attendance',
+  cbse_exams: 'CBSE Exams',
+  behaviour: 'Behaviour',
+  whatsapp_alerts: 'WhatsApp Alerts',
+  ai_lessons: 'AI Lesson Planner',
+  finance_accounting: 'Finance & Tuition',
+  student_portfolio: 'Student Portfolio',
+  report_cards: 'Report Cards',
+  staff_payroll: 'Staff Payroll',
+  parent_booking: 'Parent Bookings',
+  transport_tracker: 'Loctransie Transport',
+  mobile_app: 'Mobile App',
   pages: 'Custom Pages',
   forms: 'Campus Forms',
   groups: 'Groups',
@@ -84,6 +105,8 @@ function defaultSectionsForRole(role: RoleKey): NavSection[] {
 
 export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
   users,
+  branches = [],
+  scopedBranchId = 'all',
   apps,
   availableCourses,
   activeUser,
@@ -123,6 +146,12 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
   const visibleUsers = useMemo(() => {
     const q = query.trim().toLowerCase();
     return users.filter((u) => {
+      if (effectiveRole !== 'super_admin' && activeUser.schoolId && u.schoolId && u.schoolId !== activeUser.schoolId) {
+        return false;
+      }
+      if (scopedBranchId !== 'all' && resolveUserBranchId(u) !== scopedBranchId) {
+        return false;
+      }
       if (!canAdmin && effectiveRole === 'regional_manager' && u.region !== activeUser.region) {
         return false;
       }
@@ -136,7 +165,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
         u.region.toLowerCase().includes(q)
       );
     });
-  }, [users, query, roleFilter, regionFilter, canAdmin, effectiveRole, activeUser.region]);
+  }, [users, scopedBranchId, query, roleFilter, regionFilter, canAdmin, effectiveRole, activeUser.region, activeUser.schoolId]);
 
   const openAccessEditor = (u: UserRecord) => {
     setEditingUser(u);
@@ -244,6 +273,9 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
       email: email.trim() || `${username.trim().toLowerCase()}@steam4kids.example`,
       role,
       region,
+      branchId:
+        branches.find((b) => b.region === region)?.id ||
+        (scopedBranchId !== 'all' ? scopedBranchId : resolveUserBranchId(activeUser)),
       courseIds: initialCourses,
       appIds: initialApps,
       accessPolicy,

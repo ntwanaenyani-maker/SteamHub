@@ -9,11 +9,16 @@ import {
   formatZar,
   getEffectiveSections,
   hasPermission,
+  isAddonAccessibleForSchool,
   isAddonEnabled,
   isAdminRole,
   isSafeActionTarget,
+  isSectionEnabledByAddons,
+  isSuperAdmin,
+  resolveScopedBranchId,
 } from './rbac';
-import type { AddonConfig, UserRecord } from '../types/steamhub';
+import { createDefaultSiteConfig } from '../data/defaultSiteConfig';
+import type { AddonConfig, SchoolOrganization, UserRecord } from '../types/steamhub';
 
 test('super_admin has wildcard permission and can create any role', () => {
   assert.equal(hasPermission('super_admin', 'users:create'), true);
@@ -113,3 +118,102 @@ test('formatZar formats South African Rand cleanly and isSafeActionTarget blocks
   assert.equal(isSafeActionTarget('javascript:alert(1)'), false);
   assert.equal(isSafeActionTarget('data:text/html,<script>'), false);
 });
+
+test('Super Admin role check, Multi Branch scoping, and Smart School feature switches work properly', () => {
+  assert.equal(isSuperAdmin('super_admin'), true);
+  assert.equal(isSuperAdmin('admin'), false);
+  assert.equal(isSuperAdmin('teacher'), false);
+
+  const staffUser: UserRecord = {
+    id: 'u-staff-lp',
+    username: 'staff.lp',
+    displayName: 'Staff Limpopo',
+    email: 'staff@steam4kids.example',
+    role: 'admin',
+    status: 'active',
+    region: 'Limpopo',
+    branchId: 'br-lp',
+    avatarEmoji: '🧭',
+    points: 0,
+    streakDays: 1,
+    courseIds: [],
+    appIds: [],
+    linkedLearnerIds: [],
+    lastActiveAt: '2026-12-23T00:00:00Z',
+    createdAt: '2026-12-23T00:00:00Z',
+  };
+
+  assert.equal(resolveScopedBranchId('super_admin', staffUser, 'all', true), 'all');
+  assert.equal(resolveScopedBranchId('super_admin', staffUser, 'br-wc', true), 'br-wc');
+  assert.equal(resolveScopedBranchId('admin', staffUser, 'all', true), 'br-lp');
+  assert.equal(resolveScopedBranchId('admin', staffUser, 'br-wc', false), 'all');
+
+  const baseAddons = createDefaultSiteConfig().addons;
+  const smartAddons = baseAddons.filter((a) => a.superAdminOnly);
+  assert.equal(smartAddons.length, 17);
+
+  // Zoom OR Gmeet enables live_classes; disabling both removes live_classes
+  const zoomOffOnly = baseAddons.map((a) =>
+    a.id === 'addon-zoom-live' ? { ...a, enabled: false } : a
+  );
+  assert.equal(isSectionEnabledByAddons(zoomOffOnly, 'live_classes'), true);
+
+  const bothLiveOff = zoomOffOnly.map((a) =>
+    a.id === 'addon-gmeet-live' ? { ...a, enabled: false } : a
+  );
+  assert.equal(isSectionEnabledByAddons(bothLiveOff, 'live_classes'), false);
+
+  const coursesOff = baseAddons.map((a) =>
+    a.id === 'addon-online-courses' ? { ...a, enabled: false } : a
+  );
+  assert.equal(canUserAccessSection('super_admin', 'courses', null, coursesOff), false);
+});
+
+test('multi-school paid addon gating restricts unpaid school sections unless pricing is disabled or actor is super_admin', () => {
+  const cfg = createDefaultSiteConfig();
+  const tenantSchool: SchoolOrganization = {
+    id: 'sch-pilot',
+    name: 'Pilot School',
+    code: 'PLT-01',
+    schoolType: 'High School',
+    ownerUserId: 'u-pilot-admin',
+    ownerName: 'Nomsa Dube',
+    ownerEmail: 'nomsa@pilot.org',
+    region: 'Western Cape',
+    city: 'Cape Town',
+    phone: '+27 21 555 0101',
+    billingCycle: 'monthly',
+    paidAddonIds: ['addon-online-courses'],
+    extraBranchesPurchased: 0,
+    branchIds: ['br-pilot-1'],
+    websiteMode: 'built_in_homepage',
+    subscriptionStatus: 'active',
+    lastPaymentAmountZar: 1698,
+    createdAt: '2026-12-23T00:00:00Z',
+  };
+
+  assert.equal(
+    isAddonAccessibleForSchool(cfg.addons, 'addon-online-courses', tenantSchool, true),
+    true
+  );
+  assert.equal(
+    isAddonAccessibleForSchool(cfg.addons, 'addon-qr-attendance', tenantSchool, true),
+    false
+  );
+  assert.equal(canUserAccessSection('admin', 'courses', null, cfg.addons, tenantSchool, true), true);
+  assert.equal(
+    canUserAccessSection('admin', 'attendance', null, cfg.addons, tenantSchool, true),
+    false
+  );
+  // Disabling optional pricing unlocks globally enabled features for all schools
+  assert.equal(
+    canUserAccessSection('admin', 'attendance', null, cfg.addons, tenantSchool, false),
+    true
+  );
+  // Super Admin retains global inspection access regardless of individual tenant selection
+  assert.equal(
+    canUserAccessSection('super_admin', 'attendance', null, cfg.addons, tenantSchool, true),
+    true
+  );
+});
+

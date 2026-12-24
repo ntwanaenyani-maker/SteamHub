@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { BellRing, Lock, Moon, Sun, Upload, RefreshCw } from 'lucide-react';
-import type { RegionName, UserRecord } from '../types/steamhub';
+import { BellRing, Lock, Moon, Sun, Upload, RefreshCw, ShieldCheck, Smartphone, Mail } from 'lucide-react';
+import type { RegionName, TwoFactorPolicy, UserRecord } from '../types/steamhub';
 import { ROLE_LABELS } from '../utils/rbac';
 import { AVATAR_CHOICES, REGIONS } from '../data/seedData';
 import { loadOfflineAvatarDataUrl, saveOfflineAvatarDataUrl } from '../utils/storage';
 import { useOnlineStatus, type PushPermissionState } from '../hooks/usePWA';
+import { getAuthHeaders } from '../lib/authHeaders';
 import { Avatar } from './Avatar';
 import { PWAInstallButton } from './PWAControls';
+import { QrMatrixSvg } from './QrBarcodeSvg';
 
 interface ProfileViewProps {
   activeUser: UserRecord;
@@ -17,12 +19,17 @@ interface ProfileViewProps {
   offlineQueueCount: number;
   offlineSavedLessonsCount: number;
   onSyncNow: () => void;
+  hasServerAuth?: boolean;
+  twoFactorAddonEnabled?: boolean;
+  twoFactorPolicy?: TwoFactorPolicy;
   onUpdateProfile: (updates: {
     displayName: string;
     bio: string;
     region: Exclude<RegionName, 'All Regions'>;
     avatarEmoji: string;
     avatarUrl?: string;
+    twoFactorEnabled?: boolean;
+    twoFactorMethod?: 'totp' | 'email';
   }) => void;
 }
 
@@ -35,6 +42,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   offlineQueueCount,
   offlineSavedLessonsCount,
   onSyncNow,
+  hasServerAuth = false,
+  twoFactorAddonEnabled = true,
+  twoFactorPolicy,
   onUpdateProfile,
 }) => {
   const isOnline = useOnlineStatus();
@@ -44,6 +54,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [avatarEmoji, setAvatarEmoji] = useState(activeUser.avatarEmoji || '⭐');
   const [avatarUrl, setAvatarUrl] = useState<string | undefined>(activeUser.avatarUrl);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+
+  // 2FA management state
+  const [totpEnabled, setTotpEnabled] = useState(Boolean(activeUser.twoFactorEnabled && activeUser.twoFactorMethod === 'totp'));
+  const [emailOtpEnabled, setEmailOtpEnabled] = useState(Boolean(activeUser.twoFactorEnabled && activeUser.twoFactorMethod === 'email'));
+  const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
+  const [totpVerifyCode, setTotpVerifyCode] = useState('');
+  const [emailVerifyCode, setEmailVerifyCode] = useState('');
+  const [emailCodeSentNote, setEmailCodeSentNote] = useState<string | null>(null);
+  const [twoFaMsg, setTwoFaMsg] = useState<string | null>(null);
 
   const canEditProfile = activeUser.accessPolicy?.canEditProfile !== false;
   const canSaveOffline = activeUser.accessPolicy?.canSaveOffline !== false;
@@ -58,6 +77,108 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       if (local) setAvatarUrl(local);
     });
   }, [activeUser.id, activeUser.displayName, activeUser.bio, activeUser.region, activeUser.avatarEmoji, activeUser.avatarUrl]);
+
+  useEffect(() => {
+    if (!hasServerAuth || !twoFactorAddonEnabled) return;
+    getAuthHeaders()
+      .then((headers) => fetch('/api/2fa/status', { headers, credentials: 'same-origin' }))
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((st) => {
+        if (st) {
+          setTotpEnabled(Boolean(st.totpEnabled));
+          setEmailOtpEnabled(Boolean(st.emailOtpEnabled));
+        }
+      })
+      .catch(() => undefined);
+  }, [hasServerAuth, twoFactorAddonEnabled, activeUser.id]);
+
+  const handleStartTotpSetup = async () => {
+    setTwoFaMsg(null);
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const resp = await fetch('/api/2fa/totp/setup', { method: 'POST', headers, credentials: 'same-origin' });
+      const d = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setTwoFaMsg(d.error || 'Sign in with password to enroll authenticator app.');
+        return;
+      }
+      setTotpSetup({ secret: d.secret, otpauthUri: d.otpauthUri });
+    } catch {
+      setTwoFaMsg('Unable to connect to 2FA server.');
+    }
+  };
+
+  const handleConfirmTotpSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTwoFaMsg(null);
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+    const resp = await fetch('/api/2fa/totp/confirm', {
+      method: 'POST',
+      headers,
+      credentials: 'same-origin',
+      body: JSON.stringify({ code: totpVerifyCode }),
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      setTwoFaMsg(d.error || 'Invalid authenticator code.');
+      return;
+    }
+    setTotpEnabled(true);
+    setTotpSetup(null);
+    setTotpVerifyCode('');
+    setTwoFaMsg('Authenticator App 2FA enabled on your account.');
+  };
+
+  const handleSendEnableEmailOtp = async () => {
+    setTwoFaMsg(null);
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+    const resp = await fetch('/api/2fa/email/send', { method: 'POST', headers, credentials: 'same-origin' });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      setTwoFaMsg(d.error || 'Sign in with password to verify email OTP.');
+      return;
+    }
+    setEmailCodeSentNote(
+      d.sandboxCode
+        ? `Code sent to ${d.maskedEmail} (Preview OTP: ${d.sandboxCode}).`
+        : `Code sent to ${d.maskedEmail}.`
+    );
+  };
+
+  const handleConfirmEmailOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+    const resp = await fetch('/api/2fa/email/enable', {
+      method: 'POST',
+      headers,
+      credentials: 'same-origin',
+      body: JSON.stringify({ code: emailVerifyCode }),
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      setTwoFaMsg(d.error || 'Invalid verification code.');
+      return;
+    }
+    setEmailOtpEnabled(true);
+    setEmailVerifyCode('');
+    setEmailCodeSentNote(null);
+    setTwoFaMsg('Email OTP 2FA enabled on your account.');
+  };
+
+  const handleDisable2fa = async (method: 'totp' | 'email') => {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+    const resp = await fetch('/api/2fa/disable', {
+      method: 'POST',
+      headers,
+      credentials: 'same-origin',
+      body: JSON.stringify({ method }),
+    });
+    if (resp.ok) {
+      if (method === 'totp') setTotpEnabled(false);
+      else setEmailOtpEnabled(false);
+      setTwoFaMsg(`Disabled ${method === 'totp' ? 'Authenticator App' : 'Email OTP'} 2FA.`);
+    }
+  };
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!canEditProfile) return;
@@ -304,6 +425,146 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <PWAInstallButton compact />
             </div>
           </section>
+
+          {twoFactorAddonEnabled && (
+            <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#3B5BDB]" aria-hidden="true" />
+                  Two-Factor Authentication (2FA)
+                </h2>
+                <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                  Policy: {twoFactorPolicy?.enforcement || 'optional'}
+                </span>
+              </div>
+
+              {twoFaMsg && (
+                <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  {twoFaMsg}
+                </p>
+              )}
+
+              {!hasServerAuth ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Sign in with your account username and password (instead of offline role preview) to configure server-verified Authenticator App or Email OTP 2FA.
+                </p>
+              ) : (
+                <div className="space-y-4 text-xs">
+                  {/* Authenticator App TOTP */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
+                        <Smartphone className="w-3.5 h-3.5 text-[#3B5BDB]" aria-hidden="true" />
+                        Authenticator App (TOTP)
+                      </span>
+                      {totpEnabled ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleDisable2fa('totp')}
+                          className="text-red-600 dark:text-red-400 font-semibold hover:underline cursor-pointer"
+                        >
+                          Enabled · Disable
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleStartTotpSetup()}
+                          className="text-[#3B5BDB] dark:text-[#7493FF] font-semibold hover:underline cursor-pointer"
+                        >
+                          Set up QR code
+                        </button>
+                      )}
+                    </div>
+
+                    {totpSetup && (
+                      <form onSubmit={handleConfirmTotpSetup} className="rounded-lg bg-slate-50 dark:bg-slate-900/60 p-3 space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <QrMatrixSvg value={totpSetup.otpauthUri} sizePx={96} label="Authenticator setup QR" />
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="font-semibold text-slate-900 dark:text-slate-100">
+                              Scan with Authenticator App
+                            </div>
+                            <div className="font-mono text-[11px] break-all text-slate-600 dark:text-slate-300">
+                              Secret: {totpSetup.secret}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={6}
+                            required
+                            value={totpVerifyCode}
+                            onChange={(e) => setTotpVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            placeholder="6-digit code"
+                            className="flex-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
+                          />
+                          <button
+                            type="submit"
+                            className="rounded-md bg-[#3B5BDB] text-white px-3 py-1.5 font-semibold cursor-pointer"
+                          >
+                            Verify & enable
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+
+                  {/* Email OTP */}
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
+                        <Mail className="w-3.5 h-3.5 text-[#3B5BDB]" aria-hidden="true" />
+                        Email Verification Code
+                      </span>
+                      {emailOtpEnabled ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleDisable2fa('email')}
+                          className="text-red-600 dark:text-red-400 font-semibold hover:underline cursor-pointer"
+                        >
+                          Enabled · Disable
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleSendEnableEmailOtp()}
+                          className="text-[#3B5BDB] dark:text-[#7493FF] font-semibold hover:underline cursor-pointer"
+                        >
+                          Send verification code
+                        </button>
+                      )}
+                    </div>
+
+                    {emailCodeSentNote && !emailOtpEnabled && (
+                      <form onSubmit={handleConfirmEmailOtp} className="space-y-2">
+                        <p className="text-[11px] text-emerald-700 dark:text-emerald-400">{emailCodeSentNote}</p>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={6}
+                            required
+                            value={emailVerifyCode}
+                            onChange={(e) => setEmailVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            placeholder="6-digit OTP"
+                            className="flex-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
+                          />
+                          <button
+                            type="submit"
+                            className="rounded-md bg-[#3B5BDB] text-white px-3 py-1.5 font-semibold cursor-pointer"
+                          >
+                            Enable Email OTP
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
         </div>
       </div>
     </div>

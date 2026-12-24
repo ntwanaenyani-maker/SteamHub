@@ -23,7 +23,7 @@ import type {
   RoleKey,
   UserRecord,
 } from '../types/steamhub';
-import { ROLE_LABELS, formatZar, isAdminRole } from '../utils/rbac';
+import { ROLE_LABELS, formatZar, isAdminRole, resolveUserBranchId } from '../utils/rbac';
 import { computeAnalyticsSummary, buildContentPopularity } from '../utils/analytics';
 import { formatRelativeTime } from '../utils/storage';
 
@@ -32,6 +32,7 @@ interface OverviewViewProps {
   activeUser: UserRecord;
   effectiveRole: RoleKey;
   theme: 'light' | 'dark';
+  scopedBranchId?: string;
   onNavigate: (section: NavSection) => void;
 }
 
@@ -40,9 +41,20 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   activeUser,
   effectiveRole,
   theme,
+  scopedBranchId = 'all',
   onNavigate,
 }) => {
   const isDark = theme === 'dark';
+  const branchUsers =
+    scopedBranchId === 'all'
+      ? data.users
+      : data.users.filter((u) => resolveUserBranchId(u) === scopedBranchId);
+  const branchInvoices =
+    scopedBranchId === 'all'
+      ? data.invoices
+      : data.invoices.filter((i) => (i.branchId || 'br-gn') === scopedBranchId);
+  const activeBranch = data.branches.find((b) => b.id === scopedBranchId);
+
   const summary = computeAnalyticsSummary(
     data.activityTimeline,
     data.sessions,
@@ -53,11 +65,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const topContent = buildContentPopularity(data.content, data.apps, 'all').slice(0, 5);
   const miniTimeline = data.activityTimeline.slice(-10);
 
-  const regionUsers = data.users.filter((u) => u.region === activeUser.region);
-  const paidTotal = data.invoices
+  const regionUsers = branchUsers.filter((u) => u.region === activeUser.region);
+  const paidTotal = branchInvoices
     .filter((i) => i.status === 'paid')
     .reduce((s, i) => s + i.amountZar, 0);
-  const pendingTotal = data.invoices
+  const pendingTotal = branchInvoices
     .filter((i) => i.status !== 'paid')
     .reduce((s, i) => s + i.amountZar, 0);
 
@@ -66,8 +78,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       return [
         {
           label: 'Total accounts',
-          value: String(data.users.length),
-          note: `${data.users.filter((u) => u.status === 'active').length} active`,
+          value: String(branchUsers.length),
+          note: `${branchUsers.filter((u) => u.status === 'active').length} active`,
         },
         {
           label: 'Live sessions',
@@ -204,7 +216,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {ROLE_LABELS[effectiveRole]} · {activeUser.region}
+            {ROLE_LABELS[effectiveRole]} · {activeBranch ? activeBranch.name : scopedBranchId === 'all' ? 'All Branches (Head Office)' : activeUser.region}
           </p>
           <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
             Good day, {activeUser.displayName.split(' ')[0]}

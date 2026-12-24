@@ -70,6 +70,25 @@ import {
   getAiBuilderProviderStatuses,
   type AiFocusArea,
 } from './server/aiSiteBuilder.ts';
+import {
+  EmailOtpStore,
+  type TwoFactorUserState,
+  buildTotpOtpAuthUri,
+  generateBase32Secret,
+  maskEmailAddress,
+  shouldRequireTwoFactor,
+  signTwoFactorChallenge,
+  verifyTotpCode,
+  verifyTwoFactorChallenge,
+} from './server/twoFactor.ts';
+import {
+  getSchoolById,
+  loadSchoolsStore,
+  registerSchoolRecord,
+  saveSchoolsStore,
+  updateSchoolWebsite,
+  upgradeSchoolSubscription,
+} from './server/schoolsStore.ts';
 import type {
   AiBuilderProviderId,
   ApiIntegrationKind,
@@ -94,6 +113,7 @@ interface ServerUserRecord {
   passwordHash: string;
   role: RoleKey;
   region: Region;
+  schoolId?: string;
   status: 'active' | 'disabled';
   createdAt: string;
 }
@@ -118,6 +138,8 @@ const VALID_REGIONS = new Set<Region>([
 // Server-side user registry (synced with TiDB Cloud Data Service when endpoint env vars are configured)
 const users = new Map<string, ServerUserRecord>();
 const revokedSessionIds = new Set<string>();
+const twoFactorUsers = new Map<string, TwoFactorUserState>();
+const emailOtpStore = new EmailOtpStore();
 
 function seedServerUsers() {
   const defaults: Array<Omit<ServerUserRecord, 'passwordHash' | 'createdAt'> & { pass: string }> = [
@@ -129,6 +151,7 @@ function seedServerUsers() {
       pass: 'SteamHub2026!',
       role: 'super_admin',
       region: 'Gauteng North',
+      schoolId: 'sch-steam4kids',
       status: 'active',
     },
     {
@@ -139,6 +162,7 @@ function seedServerUsers() {
       pass: 'Admin2026!',
       role: 'admin',
       region: 'Gauteng North',
+      schoolId: 'sch-steam4kids',
       status: 'active',
     },
     {
@@ -201,6 +225,7 @@ function seedServerUsers() {
       passwordHash: hashPassword(item.pass),
       role: item.role,
       region: item.region,
+      ...(item.schoolId ? { schoolId: item.schoolId } : {}),
       status: item.status,
       createdAt: new Date().toISOString(),
     });
@@ -227,6 +252,7 @@ function publicUser(rec: ServerUserRecord) {
     email: rec.email,
     role: rec.role,
     region: rec.region,
+    ...(rec.schoolId ? { schoolId: rec.schoolId } : {}),
     status: rec.status,
     createdAt: rec.createdAt,
   };
@@ -244,6 +270,75 @@ function setSessionCookie(res: Response, token: string) {
     maxAge: 1000 * 60 * 60 * 12,
     path: '/',
   });
+}
+
+function respondAfterPasswordCheck(
+  res: Response,
+  authUser: {
+    uid: string;
+    username: string;
+    displayName: string;
+    email: string;
+    role: RoleKey;
+    region: Region;
+    status: 'active' | 'disabled';
+    createdAt?: string;
+  },
+  source: string
+) {
+  const siteCfg = loadServerSiteConfig();
+  const addon2fa = siteCfg.addons.find((a) => a.id === 'addon-two-factor-auth');
+  const addonEnabled = addon2fa ? addon2fa.enabled : true;
+  const userState = twoFactorUsers.get(authUser.uid);
+
+  if (
+    shouldRequireTwoFactor({
+      addonEnabled,
+      enforcement: siteCfg.twoFactor.enforcement,
+      role: authUser.role,
+      userState,
+    })
+  ) {
+    const methods: ('totp' | 'email')[] = [];
+    if (siteCfg.twoFactor.allowTotp && userState?.totpSecret) {
+      methods.push('totp');
+    }
+    if (siteCfg.twoFactor.allowEmailOtp || methods.length === 0) {
+      methods.push('email');
+    }
+    const challengeToken = signTwoFactorChallenge({
+      uid: authUser.uid,
+      username: authUser.username,
+      displayName: authUser.displayName,
+      email: authUser.email,
+      role: authUser.role,
+      region: authUser.region,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      requires2fa: true,
+      challengeToken,
+      methods,
+      maskedEmail: maskEmailAddress(authUser.email),
+      userPreview: {
+        displayName: authUser.displayName,
+        role: authUser.role,
+      },
+      source,
+    });
+  }
+
+  revokedSessionIds.delete(authUser.uid);
+  const token = signSessionToken({
+    uid: authUser.uid,
+    username: authUser.username,
+    displayName: authUser.displayName,
+    email: authUser.email,
+    role: authUser.role,
+    region: authUser.region,
+  });
+  setSessionCookie(res, token);
+  return res.json({ user: authUser, source });
 }
 
 async function resolveRequestActor(req: Request): Promise<SignedSessionPayload | null> {
@@ -437,17 +532,7 @@ async function startServer() {
         if (!pgUser || pgUser.status !== 'active' || !verifyPassword(password, pgUser.passwordHash)) {
           return res.status(401).json({ error: 'Invalid username, email, or password.' });
         }
-        revokedSessionIds.delete(pgUser.uid);
-        const token = signSessionToken({
-          uid: pgUser.uid,
-          username: pgUser.username,
-          displayName: pgUser.displayName,
-          email: pgUser.email,
-          role: pgUser.role,
-          region: pgUser.region,
-        });
-        setSessionCookie(res, token);
-        return res.json({ user: publicUser(pgUser), source: 'tidb-postgresql' });
+        return respondAfterPasswordCheck(res, publicUser(pgUser), 'tidb-postgresql');
       } catch {
         // Fall through cleanly if TiDB connection drops transiently
       }
@@ -473,10 +558,7 @@ async function startServer() {
                 region: VALID_REGIONS.has(regionCandidate) ? regionCandidate : 'Gauteng North',
                 status: 'active' as const,
               };
-              const token = signSessionToken(user);
-              revokedSessionIds.delete(user.uid);
-              setSessionCookie(res, token);
-              return res.json({ user, source: 'tidb' });
+              return respondAfterPasswordCheck(res, user, 'tidb');
             }
             return res.status(401).json({ error: 'Invalid credentials.' });
           }
@@ -491,17 +573,199 @@ async function startServer() {
       return res.status(401).json({ error: 'Invalid username, email, or password.' });
     }
 
-    revokedSessionIds.delete(localUser.uid);
+    return respondAfterPasswordCheck(
+      res,
+      publicUser(localUser),
+      cfg.configured ? 'tidb-fallback' : 'local'
+    );
+  });
+
+  // Two-Factor Authentication verification & enrollment endpoints
+  app.post('/api/2fa/email/send', verifySameOriginRequest, rateLimitAuth, async (req, res) => {
+    const challengeToken =
+      typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : undefined;
+    const challenge = verifyTwoFactorChallenge(challengeToken);
+    const actor = challenge ? null : await resolveRequestActor(req);
+    const target = challenge || actor;
+    if (!target) {
+      return res.status(401).json({ error: 'Valid login challenge or active session required.' });
+    }
+
+    const { code, expiresInSeconds } = emailOtpStore.issue(target.uid);
+    const webhookUrl = (process.env.SMTP_WEBHOOK_URL || '').trim();
+    if (webhookUrl && isSafeHttpsUrl(webhookUrl)) {
+      try {
+        await fetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            to: target.email,
+            subject: 'SteamHub Two-Factor Verification Code',
+            code,
+            expiresInSeconds,
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        return res.json({
+          sent: true,
+          maskedEmail: maskEmailAddress(target.email),
+          expiresInSeconds,
+          deliveryMode: 'email',
+        });
+      } catch {
+        return res.status(502).json({ error: 'Email OTP delivery gateway unreachable.' });
+      }
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      sent: true,
+      maskedEmail: maskEmailAddress(target.email),
+      expiresInSeconds,
+      deliveryMode: 'sandbox',
+      ...(!isProd ? { sandboxCode: code } : {}),
+    });
+  });
+
+  app.post('/api/auth/verify-2fa', verifySameOriginRequest, rateLimitAuth, async (req, res) => {
+    const challengeToken = String(req.body?.challengeToken || '');
+    const method = req.body?.method === 'totp' ? 'totp' : 'email';
+    const code = String(req.body?.code || '').trim();
+
+    const challenge = verifyTwoFactorChallenge(challengeToken);
+    if (!challenge) {
+      return res.status(401).json({ error: 'Two-factor session expired. Sign in again.' });
+    }
+
+    const siteCfg = loadServerSiteConfig();
+    const userState = twoFactorUsers.get(challenge.uid);
+
+    if (method === 'totp') {
+      if (!siteCfg.twoFactor.allowTotp || !userState?.totpSecret) {
+        return res.status(400).json({ error: 'Authenticator app verification is not enrolled for this account.' });
+      }
+      if (!verifyTotpCode(userState.totpSecret, code)) {
+        return res.status(401).json({ error: 'Invalid authenticator code.' });
+      }
+    } else {
+      if (!siteCfg.twoFactor.allowEmailOtp) {
+        return res.status(400).json({ error: 'Email OTP verification is disabled by policy.' });
+      }
+      const verified = emailOtpStore.verify(challenge.uid, code);
+      if (!verified.ok) {
+        return res.status(401).json({ error: verified.error || 'Invalid email verification code.' });
+      }
+    }
+
+    revokedSessionIds.delete(challenge.uid);
     const token = signSessionToken({
-      uid: localUser.uid,
-      username: localUser.username,
-      displayName: localUser.displayName,
-      email: localUser.email,
-      role: localUser.role,
-      region: localUser.region,
+      uid: challenge.uid,
+      username: challenge.username,
+      displayName: challenge.displayName,
+      email: challenge.email,
+      role: challenge.role,
+      region: challenge.region,
     });
     setSessionCookie(res, token);
-    return res.json({ user: publicUser(localUser), source: cfg.configured ? 'tidb-fallback' : 'local' });
+    const localRec = users.get(challenge.username);
+    return res.json({
+      user: localRec
+        ? publicUser(localRec)
+        : {
+            uid: challenge.uid,
+            username: challenge.username,
+            displayName: challenge.displayName,
+            email: challenge.email,
+            role: challenge.role,
+            region: challenge.region,
+            status: 'active' as const,
+            createdAt: new Date().toISOString(),
+          },
+      verifiedWith: method,
+    });
+  });
+
+  app.get('/api/2fa/status', requireAuth, (req: AuthedRequest, res) => {
+    const uid = req.sessionUser!.uid;
+    const userState = twoFactorUsers.get(uid);
+    const siteCfg = loadServerSiteConfig();
+    const addon = siteCfg.addons.find((a) => a.id === 'addon-two-factor-auth');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      totpEnabled: Boolean(userState?.totpSecret),
+      emailOtpEnabled: Boolean(userState?.emailOtpEnabled),
+      policy: siteCfg.twoFactor,
+      addonEnabled: addon ? addon.enabled : true,
+    });
+  });
+
+  app.post('/api/2fa/totp/setup', verifySameOriginRequest, requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.sessionUser!;
+    const siteCfg = loadServerSiteConfig();
+    const secret = generateBase32Secret();
+    const prev = twoFactorUsers.get(actor.uid) || { emailOtpEnabled: false };
+    twoFactorUsers.set(actor.uid, { ...prev, pendingTotpSecret: secret });
+    const otpauthUri = buildTotpOtpAuthUri({
+      issuer: siteCfg.twoFactor.issuerName || siteCfg.brandName || 'SteamHub',
+      accountEmail: actor.email,
+      secret,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ secret, otpauthUri });
+  });
+
+  app.post('/api/2fa/totp/confirm', verifySameOriginRequest, requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.sessionUser!;
+    const code = String(req.body?.code || '').trim();
+    const prev = twoFactorUsers.get(actor.uid);
+    if (!prev?.pendingTotpSecret) {
+      return res.status(400).json({ error: 'Generate an authenticator QR code first.' });
+    }
+    if (!verifyTotpCode(prev.pendingTotpSecret, code)) {
+      return res.status(400).json({ error: 'Code does not match. Check device clock and try again.' });
+    }
+    twoFactorUsers.set(actor.uid, {
+      ...prev,
+      totpSecret: prev.pendingTotpSecret,
+      pendingTotpSecret: undefined,
+      preferredMethod: 'totp',
+    });
+    return res.json({ totpEnabled: true });
+  });
+
+  app.post('/api/2fa/email/enable', verifySameOriginRequest, requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.sessionUser!;
+    const code = String(req.body?.code || '').trim();
+    const verified = emailOtpStore.verify(actor.uid, code);
+    if (!verified.ok) {
+      return res.status(400).json({ error: verified.error || 'Invalid email verification code.' });
+    }
+    const prev = twoFactorUsers.get(actor.uid) || { emailOtpEnabled: false };
+    twoFactorUsers.set(actor.uid, {
+      ...prev,
+      emailOtpEnabled: true,
+      preferredMethod: prev.totpSecret ? prev.preferredMethod : 'email',
+    });
+    return res.json({ emailOtpEnabled: true });
+  });
+
+  app.post('/api/2fa/disable', verifySameOriginRequest, requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.sessionUser!;
+    const target = req.body?.method === 'totp' || req.body?.method === 'email' ? req.body.method : 'all';
+    const prev = twoFactorUsers.get(actor.uid);
+    if (!prev) return res.json({ totpEnabled: false, emailOtpEnabled: false });
+    const next: TwoFactorUserState = {
+      totpSecret: target === 'all' || target === 'totp' ? undefined : prev.totpSecret,
+      pendingTotpSecret: undefined,
+      emailOtpEnabled: target === 'all' || target === 'email' ? false : prev.emailOtpEnabled,
+      preferredMethod: prev.preferredMethod,
+    };
+    twoFactorUsers.set(actor.uid, next);
+    return res.json({
+      totpEnabled: Boolean(next.totpSecret),
+      emailOtpEnabled: next.emailOtpEnabled,
+    });
   });
 
   // Register a new learner account (public sign-up strictly enforces lowest-privilege learner role)
@@ -827,9 +1091,289 @@ async function startServer() {
     if (!req.body || typeof req.body !== 'object') {
       return res.status(400).json({ error: 'Invalid settings payload.' });
     }
-    const updated = saveServerSiteConfig(req.body as Record<string, unknown>);
+    const existing = loadServerSiteConfig();
+    const payload = { ...(req.body as Record<string, unknown>) };
+
+    // Only Super Administrators may toggle Super-Admin feature modules, alter 2FA policy, or change SaaS pricing
+    if (req.sessionUser!.role !== 'super_admin') {
+      payload.twoFactor = existing.twoFactor;
+      payload.pricing = existing.pricing;
+      if (Array.isArray(payload.addons)) {
+        const superMap = new Map(
+          existing.addons.filter((a) => a.superAdminOnly).map((a) => [a.id, a])
+        );
+        const existingPriceMap = new Map(
+          existing.addons.map((a) => [
+            a.id,
+            { priceMonthlyZar: a.priceMonthlyZar, priceAnnualZar: a.priceAnnualZar },
+          ])
+        );
+        payload.addons = (payload.addons as Array<Record<string, unknown>>).map((item) => {
+          const itemId = typeof item?.id === 'string' ? item.id : '';
+          const locked = itemId ? superMap.get(itemId) : undefined;
+          if (locked) return locked;
+          const prevPrices = existingPriceMap.get(itemId);
+          return prevPrices ? { ...item, ...prevPrices } : item;
+        });
+      }
+    }
+
+    const updated = saveServerSiteConfig(payload);
     return res.json({ config: updated });
   });
+
+  // Institutional Multi-School Signup, Paid Feature Management, Branch Allocation & Home Page / Website Linking
+  app.get('/api/schools', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.sessionUser!;
+    const allSchools = loadSchoolsStore();
+    if (actor.role === 'super_admin') {
+      return res.json({ schools: allSchools });
+    }
+    const localRec = users.get(actor.username);
+    const matching = allSchools.filter(
+      (s) => s.ownerUserId === actor.uid || (localRec?.schoolId && s.id === localRec.schoolId)
+    );
+    return res.json({ schools: matching });
+  });
+
+  app.post('/api/schools/register', rateLimitAuth, async (req, res) => {
+    const siteCfg = loadServerSiteConfig();
+    if (!siteCfg.pricing.allowSchoolSelfSignup) {
+      return res.status(403).json({
+        error: 'Institutional self-registration is currently disabled by the Super Administrator.',
+      });
+    }
+
+    const schoolName = String(req.body?.schoolName || '').trim();
+    const schoolType = (req.body?.schoolType || 'Combined Academy') as Parameters<
+      typeof registerSchoolRecord
+    >[0]['schoolType'];
+    const city = String(req.body?.city || '').trim();
+    const phone = String(req.body?.phone || '').trim();
+    const region = String(req.body?.region || 'Gauteng North') as Region;
+    const ownerName = String(req.body?.ownerName || '').trim();
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const ownerEmail = String(req.body?.ownerEmail || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const billingCycle = req.body?.billingCycle === 'annual' ? 'annual' : 'monthly';
+    const paidAddonIds = Array.isArray(req.body?.paidAddonIds)
+      ? (req.body.paidAddonIds as unknown[]).map((v) => String(v))
+      : [];
+    const extraBranchesPurchased = Number(req.body?.extraBranchesPurchased || 0);
+    const websiteMode = req.body?.websiteMode === 'external_link' ? 'external_link' : 'built_in_homepage';
+    const externalWebsiteUrl =
+      typeof req.body?.externalWebsiteUrl === 'string' ? req.body.externalWebsiteUrl : undefined;
+    const customHomePage =
+      req.body?.customHomePage && typeof req.body.customHomePage === 'object'
+        ? (req.body.customHomePage as Record<string, unknown>)
+        : undefined;
+
+    if (
+      ownerName.length < 2 ||
+      ownerName.length > 80 ||
+      !/^[a-z0-9._-]{3,60}$/.test(username) ||
+      !ownerEmail.includes('@') ||
+      password.length < 8 ||
+      password.length > 200
+    ) {
+      return res.status(400).json({
+        error:
+          'Provide a valid admin name, username (letters/numbers/._-), email, and password (8+ characters).',
+      });
+    }
+
+    if (findUserByIdentifier(username) || findUserByIdentifier(ownerEmail)) {
+      return res.status(409).json({
+        error: 'An administrator account with that username or email already exists.',
+      });
+    }
+
+    const ownerUid = `u-${Date.now().toString(36)}`;
+    const registered = registerSchoolRecord({
+      name: schoolName,
+      schoolType,
+      ownerUserId: ownerUid,
+      ownerName,
+      ownerEmail,
+      region,
+      city,
+      phone,
+      billingCycle,
+      paidAddonIds,
+      extraBranchesPurchased,
+      websiteMode,
+      externalWebsiteUrl,
+      customHomePage,
+      pricing: siteCfg.pricing,
+      addons: siteCfg.addons,
+    });
+
+    if (!registered.ok) {
+      return res.status(400).json({ error: registered.error });
+    }
+
+    const newAdmin: ServerUserRecord = {
+      uid: ownerUid,
+      username,
+      displayName: ownerName,
+      email: ownerEmail,
+      passwordHash: hashPassword(password),
+      role: 'admin',
+      region: VALID_REGIONS.has(region) ? region : 'Gauteng North',
+      schoolId: registered.school.id,
+      status: 'active',
+      createdAt: new Date().toISOString(),
+    };
+    users.set(newAdmin.username, newAdmin);
+
+    if (isTiDbPgReady()) {
+      await pgInsertUser(newAdmin).catch(() => undefined);
+    }
+
+    const token = signSessionToken({
+      uid: newAdmin.uid,
+      username: newAdmin.username,
+      displayName: newAdmin.displayName,
+      email: newAdmin.email,
+      role: newAdmin.role,
+      region: newAdmin.region,
+    });
+    setSessionCookie(res, token);
+
+    return res.status(201).json({
+      school: registered.school,
+      primaryBranch: registered.primaryBranch,
+      user: publicUser(newAdmin),
+      source: 'local',
+    });
+  });
+
+  function canManageSchool(actor: SignedSessionPayload, schoolId: string): boolean {
+    if (actor.role === 'super_admin') return true;
+    if (actor.role !== 'admin') return false;
+    const target = getSchoolById(schoolId);
+    if (!target) return false;
+    const localRec = users.get(actor.username);
+    return target.ownerUserId === actor.uid || localRec?.schoolId === schoolId;
+  }
+
+  app.post(
+    '/api/schools/:id/upgrade',
+    verifySameOriginRequest,
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const schoolId = String(req.params.id || '');
+      if (!canManageSchool(req.sessionUser!, schoolId)) {
+        return res.status(403).json({ error: 'Only the school administrator or Super Admin may upgrade features.' });
+      }
+      const siteCfg = loadServerSiteConfig();
+      const result = upgradeSchoolSubscription({
+        schoolId,
+        addAddonIds: Array.isArray(req.body?.addAddonIds)
+          ? (req.body.addAddonIds as unknown[]).map((v) => String(v))
+          : [],
+        addExtraBranches: Number(req.body?.addExtraBranches || 0),
+        billingCycle:
+          req.body?.billingCycle === 'annual' || req.body?.billingCycle === 'monthly'
+            ? req.body.billingCycle
+            : undefined,
+        pricing: siteCfg.pricing,
+        addons: siteCfg.addons,
+      });
+      if (!result.ok) {
+        return res.status(400).json({ error: result.error });
+      }
+      return res.json({ school: result.school, chargedZar: result.chargedZar });
+    }
+  );
+
+  app.patch(
+    '/api/schools/:id/website',
+    verifySameOriginRequest,
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const schoolId = String(req.params.id || '');
+      if (!canManageSchool(req.sessionUser!, schoolId)) {
+        return res.status(403).json({ error: 'Only the school administrator or Super Admin may configure the school website.' });
+      }
+      const result = updateSchoolWebsite({
+        schoolId,
+        websiteMode:
+          req.body?.websiteMode === 'external_link' ? 'external_link' : 'built_in_homepage',
+        externalWebsiteUrl:
+          typeof req.body?.externalWebsiteUrl === 'string' ? req.body.externalWebsiteUrl : undefined,
+        customHomePage:
+          req.body?.customHomePage && typeof req.body.customHomePage === 'object'
+            ? (req.body.customHomePage as Record<string, unknown>)
+            : undefined,
+      });
+      if (!result.ok) {
+        return res.status(400).json({ error: result.error });
+      }
+      return res.json({ school: result.school });
+    }
+  );
+
+  app.post(
+    '/api/schools/:id/branches',
+    verifySameOriginRequest,
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const schoolId = String(req.params.id || '');
+      if (!canManageSchool(req.sessionUser!, schoolId)) {
+        return res.status(403).json({ error: 'Only the school administrator or Super Admin may add branch campuses.' });
+      }
+      const list = loadSchoolsStore();
+      const target = list.find((s) => s.id === schoolId);
+      if (!target) {
+        return res.status(404).json({ error: 'School not found.' });
+      }
+      const siteCfg = loadServerSiteConfig();
+      const allowedLimit = siteCfg.pricing.includedBranches + target.extraBranchesPurchased;
+      if (
+        siteCfg.pricing.enabled &&
+        req.sessionUser!.role !== 'super_admin' &&
+        target.branchIds.length >= allowedLimit
+      ) {
+        return res.status(402).json({
+          error: `Branch campus limit (${allowedLimit}) reached. Purchase an extra branch slot first.`,
+        });
+      }
+      const branchName = String(req.body?.name || '').trim().slice(0, 100);
+      const city = String(req.body?.city || '').trim().slice(0, 64);
+      const regionRaw = String(req.body?.region || target.region) as Region;
+      const code =
+        String(req.body?.code || `BR-${target.branchIds.length + 1}`)
+          .trim()
+          .toUpperCase()
+          .slice(0, 16) || `BR-${target.branchIds.length + 1}`;
+      if (branchName.length < 2 || city.length < 2) {
+        return res.status(400).json({ error: 'Provide a valid branch name and city.' });
+      }
+      const branchId = `br-${Date.now().toString(36)}`;
+      const updated = {
+        ...target,
+        branchIds: [...target.branchIds, branchId],
+      };
+      saveSchoolsStore(list.map((s) => (s.id === schoolId ? updated : s)));
+      return res.status(201).json({
+        school: updated,
+        branch: {
+          id: branchId,
+          schoolId,
+          code,
+          name: branchName,
+          region: VALID_REGIONS.has(regionRaw) ? regionRaw : target.region,
+          city,
+          address: String(req.body?.address || `${city} Campus`).trim().slice(0, 160),
+          phone: String(req.body?.phone || target.phone).trim().slice(0, 32),
+          principalName: String(req.body?.principalName || target.ownerName).trim().slice(0, 80),
+          status: 'active' as const,
+          createdAt: new Date().toISOString(),
+        },
+      });
+    }
+  );
 
   // Protected Non-Downloadable Course Video Vault API
   app.get('/api/videos', (_req, res) => {

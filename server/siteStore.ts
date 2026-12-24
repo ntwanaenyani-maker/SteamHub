@@ -20,8 +20,24 @@ const VALID_SECTIONS = new Set<NavSection>([
   'home',
   'overview',
   'analytics',
+  'branches',
+  'school_portal',
   'hub',
   'content',
+  'courses',
+  'live_classes',
+  'attendance',
+  'cbse_exams',
+  'behaviour',
+  'whatsapp_alerts',
+  'ai_lessons',
+  'finance_accounting',
+  'student_portfolio',
+  'report_cards',
+  'staff_payroll',
+  'parent_booking',
+  'transport_tracker',
+  'mobile_app',
   'pages',
   'forms',
   'groups',
@@ -236,6 +252,71 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
           ? Math.round(sec.sessionTimeoutMinutes)
           : base.security.sessionTimeoutMinutes,
     },
+    twoFactor: {
+      enforcement:
+        incoming.twoFactor?.enforcement === 'all_roles' ||
+        incoming.twoFactor?.enforcement === 'staff_and_admin'
+          ? incoming.twoFactor.enforcement
+          : 'optional',
+      allowTotp:
+        typeof incoming.twoFactor?.allowTotp === 'boolean'
+          ? incoming.twoFactor.allowTotp
+          : base.twoFactor.allowTotp,
+      allowEmailOtp:
+        typeof incoming.twoFactor?.allowEmailOtp === 'boolean'
+          ? incoming.twoFactor.allowEmailOtp
+          : base.twoFactor.allowEmailOtp,
+      issuerName:
+        String(incoming.twoFactor?.issuerName || base.twoFactor.issuerName)
+          .trim()
+          .slice(0, 40) || base.twoFactor.issuerName,
+    },
+    pricing: (() => {
+      const pr = incoming.pricing || base.pricing;
+      const clampPrice = (v: unknown, fb: number) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n >= 0 && n <= 1_000_000 ? Math.round(n) : fb;
+      };
+      const incBranches = Number(pr.includedBranches);
+      const trialDays = Number(pr.trialDays);
+      return {
+        enabled: typeof pr.enabled === 'boolean' ? pr.enabled : base.pricing.enabled,
+        currency: 'ZAR' as const,
+        defaultBillingCycle: pr.defaultBillingCycle === 'annual' ? 'annual' : 'monthly',
+        baseSystemPriceMonthlyZar: clampPrice(
+          pr.baseSystemPriceMonthlyZar,
+          base.pricing.baseSystemPriceMonthlyZar
+        ),
+        baseSystemPriceAnnualZar: clampPrice(
+          pr.baseSystemPriceAnnualZar,
+          base.pricing.baseSystemPriceAnnualZar
+        ),
+        perBranchPriceMonthlyZar: clampPrice(
+          pr.perBranchPriceMonthlyZar,
+          base.pricing.perBranchPriceMonthlyZar
+        ),
+        perBranchPriceAnnualZar: clampPrice(
+          pr.perBranchPriceAnnualZar,
+          base.pricing.perBranchPriceAnnualZar
+        ),
+        includedBranches:
+          Number.isFinite(incBranches) && incBranches >= 1 && incBranches <= 100
+            ? Math.round(incBranches)
+            : base.pricing.includedBranches,
+        trialDays:
+          Number.isFinite(trialDays) && trialDays >= 0 && trialDays <= 90
+            ? Math.round(trialDays)
+            : base.pricing.trialDays,
+        allowSchoolSelfSignup:
+          typeof pr.allowSchoolSelfSignup === 'boolean'
+            ? pr.allowSchoolSelfSignup
+            : base.pricing.allowSchoolSelfSignup,
+        paymentGatewayLabel:
+          String(pr.paymentGatewayLabel || base.pricing.paymentGatewayLabel)
+            .trim()
+            .slice(0, 80) || base.pricing.paymentGatewayLabel,
+      };
+    })(),
     homePage: {
       theme: hp.theme === 'midnight' ? 'midnight' : 'editorial',
       eyebrow: String(hp.eyebrow || base.homePage.eyebrow).trim().slice(0, 60),
@@ -321,19 +402,39 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
     customPages: sanitizeCustomPages(incoming.customPages, base.customPages),
     customForms: sanitizeCustomForms(incoming.customForms, base.customForms),
     addons: Array.isArray(incoming.addons)
-      ? incoming.addons.slice(0, 32).map((a) => ({
-          id: String(a?.id || `addon-${Date.now()}`).slice(0, 64),
-          name: String(a?.name || '').trim().slice(0, 80),
-          description: String(a?.description || '').trim().slice(0, 240),
-          category: ['AI', 'Security', 'Media', 'Learning', 'Operations', 'Custom'].includes(
-            a?.category
-          )
-            ? a.category
-            : 'Custom',
-          enabled: Boolean(a?.enabled),
-          builtin: Boolean(a?.builtin),
-          configSummary: a?.configSummary ? String(a.configSummary).trim().slice(0, 100) : undefined,
-        }))
+      ? (() => {
+          const baseMap = new Map(base.addons.map((a) => [a.id, a]));
+          const sanitizedIncoming = incoming.addons.slice(0, 40).map((a) => {
+            const def = baseMap.get(String(a?.id || ''));
+            const mPrice = Number(a?.priceMonthlyZar);
+            const yPrice = Number(a?.priceAnnualZar);
+            return {
+              id: String(a?.id || `addon-${Date.now()}`).slice(0, 64),
+              name: String(a?.name || '').trim().slice(0, 80),
+              description: String(a?.description || '').trim().slice(0, 240),
+              category: ['AI', 'Security', 'Media', 'Learning', 'Operations', 'Custom'].includes(
+                a?.category
+              )
+                ? a.category
+                : 'Custom',
+              enabled: Boolean(a?.enabled),
+              builtin: Boolean(a?.builtin),
+              superAdminOnly: Boolean(a?.superAdminOnly),
+              priceMonthlyZar:
+                Number.isFinite(mPrice) && mPrice >= 0 && mPrice <= 500_000
+                  ? Math.round(mPrice)
+                  : def?.priceMonthlyZar ?? 0,
+              priceAnnualZar:
+                Number.isFinite(yPrice) && yPrice >= 0 && yPrice <= 5_000_000
+                  ? Math.round(yPrice)
+                  : def?.priceAnnualZar ?? 0,
+              configSummary: a?.configSummary ? String(a.configSummary).trim().slice(0, 100) : undefined,
+            };
+          });
+          const existingIds = new Set(sanitizedIncoming.map((a) => a.id));
+          const missingDefaults = base.addons.filter((a) => !existingIds.has(a.id));
+          return [...sanitizedIncoming, ...missingDefaults];
+        })()
       : base.addons,
     updatedAt: new Date().toISOString(),
   };

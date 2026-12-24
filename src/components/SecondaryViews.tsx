@@ -21,9 +21,11 @@ export const GroupsView: React.FC<{
   groups: GroupProject[];
   users: UserRecord[];
   activeUser: UserRecord;
+  scopedBranchId?: string;
   onSaveNotes: (groupId: string, notes: string) => void;
   onSendMessage: (groupId: string, text: string) => void;
-}> = ({ groups, users, activeUser, onSaveNotes, onSendMessage }) => {
+}> = ({ groups: rawGroups, users, activeUser, scopedBranchId = 'all', onSaveNotes, onSendMessage }) => {
+  const groups = scopedBranchId === 'all' ? rawGroups : rawGroups.filter((g) => (g.branchId || 'br-gn') === scopedBranchId);
   const [selectedId, setSelectedId] = useState(groups[0]?.id || '');
   const selected = groups.find((g) => g.id === selectedId) || groups[0];
   const [notesDraft, setNotesDraft] = useState(selected?.notes || '');
@@ -156,9 +158,11 @@ export const MeetingsView: React.FC<{
   meetings: MeetingRecord[];
   activeUser: UserRecord;
   effectiveRole: RoleKey;
+  scopedBranchId?: string;
   onRequestMeeting: (payload: { learnerName: string; topic: string; preferredDate: string; region: Exclude<RegionName, 'All Regions'> }) => void;
   onRespondMeeting: (id: string, status: 'approved' | 'declined') => void;
-}> = ({ meetings, activeUser, effectiveRole, onRequestMeeting, onRespondMeeting }) => {
+}> = ({ meetings: rawMeetings, activeUser, effectiveRole, scopedBranchId = 'all', onRequestMeeting, onRespondMeeting }) => {
+  const meetings = scopedBranchId === 'all' ? rawMeetings : rawMeetings.filter((m) => (m.branchId || 'br-gn') === scopedBranchId);
   const [learnerName, setLearnerName] = useState('Ava Mokoena');
   const [topic, setTopic] = useState('');
   const [date, setDate] = useState('2027-01-20');
@@ -408,9 +412,11 @@ export const MessagesView: React.FC<{
 export const BillingView: React.FC<{
   invoices: InvoiceRecord[];
   effectiveRole: RoleKey;
+  scopedBranchId?: string;
   onCreateInvoice: (payload: { learnerName: string; courseName: string; amountZar: number; dueDate: string }) => void;
   onMarkPaid: (invoiceId: string) => void;
-}> = ({ invoices, effectiveRole, onCreateInvoice, onMarkPaid }) => {
+}> = ({ invoices: rawInvoices, effectiveRole, scopedBranchId = 'all', onCreateInvoice, onMarkPaid }) => {
+  const invoices = scopedBranchId === 'all' ? rawInvoices : rawInvoices.filter((i) => (i.branchId || 'br-gn') === scopedBranchId);
   const canWrite = isAdminRole(effectiveRole) || effectiveRole === 'billing_officer';
   const [showCreate, setShowCreate] = useState(false);
   const [learnerName, setLearnerName] = useState('');

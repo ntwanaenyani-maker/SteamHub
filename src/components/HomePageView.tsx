@@ -1,6 +1,8 @@
 import React from 'react';
 import {
   ArrowRight,
+  ExternalLink,
+  Globe,
   Lock,
   Palette,
   Play,
@@ -17,12 +19,14 @@ import type {
   NavSection,
   PlatformSettings,
   RoleKey,
+  SchoolOrganization,
   UserRecord,
 } from '../types/steamhub';
-import { isAdminRole } from '../utils/rbac';
+import { isAdminRole, isSafeActionTarget } from '../utils/rbac';
 
 interface HomePageViewProps {
   siteConfig: PlatformSettings;
+  activeSchool?: SchoolOrganization | null;
   content: ContentItem[];
   activeUser: UserRecord;
   effectiveRole: RoleKey;
@@ -60,6 +64,7 @@ function renderSectionIcon(kind: HomePageSection['kind']) {
 
 export const HomePageView: React.FC<HomePageViewProps> = ({
   siteConfig,
+  activeSchool,
   content,
   activeUser,
   effectiveRole,
@@ -67,9 +72,27 @@ export const HomePageView: React.FC<HomePageViewProps> = ({
   onNavigate,
   onQuickSwitchTheme,
 }) => {
-  const { homePage } = siteConfig;
+  const schoolHome =
+    activeSchool && activeSchool.id !== 'sch-steam4kids' ? activeSchool.customHomePage : undefined;
+  const homePage = schoolHome
+    ? {
+        ...siteConfig.homePage,
+        theme: schoolHome.theme,
+        eyebrow: schoolHome.eyebrow,
+        headline: schoolHome.headline,
+        subheadline: schoolHome.subheadline,
+        primaryCtaLabel: schoolHome.primaryCtaLabel,
+        heroImageUrl: schoolHome.heroImageUrl || siteConfig.homePage.heroImageUrl,
+        footerNote: schoolHome.footerNote,
+      }
+    : siteConfig.homePage;
+
   const isMidnight = homePage.theme === 'midnight';
   const canAdmin = isAdminRole(effectiveRole);
+  const linkedExternalSite =
+    activeSchool?.websiteMode === 'external_link' && isSafeActionTarget(activeSchool.externalWebsiteUrl)
+      ? activeSchool.externalWebsiteUrl
+      : undefined;
 
   const visibleSections = homePage.sections.filter((s) => s.visible);
   const videoCourses = content.filter((c) => c.kind === 'video' && c.status === 'published').slice(0, 3);
@@ -88,6 +111,38 @@ export const HomePageView: React.FC<HomePageViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {linkedExternalSite && activeSchool && (
+        <div className="rounded-xl border border-[#3B5BDB]/30 bg-blue-50/60 dark:bg-blue-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs">
+            <Globe className="w-4 h-4 text-[#3B5BDB] dark:text-[#7493FF] shrink-0" aria-hidden="true" />
+            <span className="text-slate-700 dark:text-slate-200">
+              <strong className="text-slate-900 dark:text-white">{activeSchool.name}</strong> has linked its official school website:{' '}
+              <span className="font-mono text-[#3B5BDB] dark:text-[#7493FF]">{linkedExternalSite}</span>
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href={linkedExternalSite}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3 py-1.5 text-xs font-semibold"
+            >
+              Visit School Website
+              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+            </a>
+            {availableSections.includes('school_portal') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('school_portal')}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131C31] px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Website Settings
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Admin quick studio bar */}
       {canAdmin && (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] px-4 py-3 flex flex-wrap items-center justify-between gap-3">

@@ -1,4 +1,4 @@
-import type { AddonConfig, NavSection, RoleKey, UserRecord } from '../types/steamhub';
+import type { AddonConfig, NavSection, RoleKey, SchoolOrganization, UserRecord } from '../types/steamhub';
 
 export const ROLE_LABELS: Record<RoleKey, string> = {
   super_admin: 'Super Administrator',
@@ -82,9 +82,25 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
   super_admin: [
     'home',
     'overview',
+    'school_portal',
+    'branches',
     'analytics',
     'hub',
     'content',
+    'courses',
+    'live_classes',
+    'attendance',
+    'cbse_exams',
+    'behaviour',
+    'whatsapp_alerts',
+    'ai_lessons',
+    'finance_accounting',
+    'student_portfolio',
+    'report_cards',
+    'staff_payroll',
+    'parent_booking',
+    'transport_tracker',
+    'mobile_app',
     'pages',
     'forms',
     'groups',
@@ -100,9 +116,25 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
   admin: [
     'home',
     'overview',
+    'school_portal',
+    'branches',
     'analytics',
     'hub',
     'content',
+    'courses',
+    'live_classes',
+    'attendance',
+    'cbse_exams',
+    'behaviour',
+    'whatsapp_alerts',
+    'ai_lessons',
+    'finance_accounting',
+    'student_portfolio',
+    'report_cards',
+    'staff_payroll',
+    'parent_booking',
+    'transport_tracker',
+    'mobile_app',
     'pages',
     'forms',
     'groups',
@@ -120,6 +152,11 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
     'overview',
     'hub',
     'content',
+    'courses',
+    'live_classes',
+    'attendance',
+    'cbse_exams',
+    'behaviour',
     'pages',
     'forms',
     'groups',
@@ -135,6 +172,11 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
     'overview',
     'hub',
     'content',
+    'courses',
+    'live_classes',
+    'attendance',
+    'cbse_exams',
+    'behaviour',
     'pages',
     'forms',
     'groups',
@@ -147,8 +189,15 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
   learner: [
     'home',
     'overview',
+    'mobile_app',
     'hub',
     'content',
+    'courses',
+    'live_classes',
+    'attendance',
+    'cbse_exams',
+    'behaviour',
+    'transport_tracker',
     'pages',
     'forms',
     'groups',
@@ -160,7 +209,12 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
   parent: [
     'home',
     'overview',
+    'mobile_app',
     'content',
+    'courses',
+    'cbse_exams',
+    'behaviour',
+    'transport_tracker',
     'pages',
     'forms',
     'meetings',
@@ -181,6 +235,20 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
 };
 
 const SECTION_ADDON_MAP: Partial<Record<NavSection, string>> = {
+  branches: 'addon-multi-branch',
+  mobile_app: 'addon-mobile-portal',
+  courses: 'addon-online-courses',
+  attendance: 'addon-qr-attendance',
+  cbse_exams: 'addon-cbse-exam',
+  behaviour: 'addon-behaviour-records',
+  whatsapp_alerts: 'addon-whatsapp-sms',
+  ai_lessons: 'addon-ai-lesson-planner',
+  finance_accounting: 'addon-advanced-finance',
+  student_portfolio: 'addon-student-portfolio',
+  report_cards: 'addon-report-cards',
+  staff_payroll: 'addon-staff-payroll',
+  parent_booking: 'addon-parent-booking',
+  transport_tracker: 'addon-loctransie-transport',
   hub: 'addon-innovator-hub',
   pages: 'addon-custom-pages',
   forms: 'addon-custom-forms',
@@ -191,8 +259,22 @@ const SECTION_ADDON_MAP: Partial<Record<NavSection, string>> = {
 export const ALL_ASSIGNABLE_SECTIONS: NavSection[] = [
   'home',
   'overview',
+  'whatsapp_alerts',
+  'ai_lessons',
+  'finance_accounting',
+  'student_portfolio',
+  'report_cards',
+  'staff_payroll',
+  'parent_booking',
+  'transport_tracker',
+  'mobile_app',
   'hub',
   'content',
+  'courses',
+  'live_classes',
+  'attendance',
+  'cbse_exams',
+  'behaviour',
   'pages',
   'forms',
   'groups',
@@ -219,19 +301,55 @@ export function isAddonEnabled(addons: AddonConfig[] | undefined, addonId: strin
   return found ? found.enabled : true;
 }
 
+export function isAddonAccessibleForSchool(
+  addons: AddonConfig[] | undefined,
+  addonId: string,
+  school?: SchoolOrganization | null,
+  pricingEnabled?: boolean
+): boolean {
+  if (!isAddonEnabled(addons, addonId)) return false;
+  if (!pricingEnabled || !school) return true;
+  if (school.paidAddonIds.includes(addonId)) return true;
+  const addon = addons?.find((a) => a.id === addonId);
+  if (!addon) return true;
+  const price =
+    school.billingCycle === 'annual'
+      ? Number(addon.priceAnnualZar ?? 0)
+      : Number(addon.priceMonthlyZar ?? 0);
+  return price <= 0;
+}
+
+export function isSectionEnabledByAddons(
+  addons: AddonConfig[] | undefined,
+  sec: NavSection,
+  school?: SchoolOrganization | null,
+  pricingEnabled?: boolean
+): boolean {
+  if (sec === 'live_classes') {
+    return (
+      isAddonAccessibleForSchool(addons, 'addon-zoom-live', school, pricingEnabled) ||
+      isAddonAccessibleForSchool(addons, 'addon-gmeet-live', school, pricingEnabled)
+    );
+  }
+  const addonId = SECTION_ADDON_MAP[sec];
+  if (!addonId) return true;
+  return isAddonAccessibleForSchool(addons, addonId, school, pricingEnabled);
+}
+
 export function getEffectiveSections(
   effectiveRole: RoleKey,
   user: UserRecord | null,
-  addons?: AddonConfig[]
+  addons?: AddonConfig[],
+  activeSchool?: SchoolOrganization | null,
+  pricingEnabled?: boolean
 ): NavSection[] {
   const roleAllowed = ROLE_NAVIGATION[effectiveRole] || ['home', 'overview', 'profile'];
   const isPreviewingOtherRole = user ? user.role !== effectiveRole : false;
+  const tenantSchool = effectiveRole === 'super_admin' ? null : activeSchool;
 
-  const filteredByAddon = roleAllowed.filter((sec) => {
-    const addonId = SECTION_ADDON_MAP[sec];
-    if (!addonId) return true;
-    return isAddonEnabled(addons, addonId);
-  });
+  const filteredByAddon = roleAllowed.filter((sec) =>
+    isSectionEnabledByAddons(addons, sec, tenantSchool, pricingEnabled)
+  );
 
   if (!user || isPreviewingOtherRole || isAdminRole(effectiveRole)) {
     return filteredByAddon;
@@ -243,7 +361,9 @@ export function getEffectiveSections(
   }
 
   const merged = ALL_ASSIGNABLE_SECTIONS.filter(
-    (sec) => customAllowed.includes(sec) && isAddonEnabled(addons, SECTION_ADDON_MAP[sec] || '')
+    (sec) =>
+      customAllowed.includes(sec) &&
+      isSectionEnabledByAddons(addons, sec, tenantSchool, pricingEnabled)
   );
   // Always ensure user can reach home or overview or profile cleanly
   return merged.length > 0 ? merged : ['home', 'profile'];
@@ -253,9 +373,11 @@ export function canUserAccessSection(
   effectiveRole: RoleKey,
   section: NavSection,
   user: UserRecord | null,
-  addons?: AddonConfig[]
+  addons?: AddonConfig[],
+  activeSchool?: SchoolOrganization | null,
+  pricingEnabled?: boolean
 ): boolean {
-  return getEffectiveSections(effectiveRole, user, addons).includes(section);
+  return getEffectiveSections(effectiveRole, user, addons, activeSchool, pricingEnabled).includes(section);
 }
 
 export function canManageUsers(role: RoleKey): boolean {
@@ -270,8 +392,36 @@ export function canCreateRole(actorRole: RoleKey, targetRole: RoleKey): boolean 
   return false;
 }
 
+export function isSuperAdmin(role: RoleKey): boolean {
+  return role === 'super_admin';
+}
+
 export function isAdminRole(role: RoleKey): boolean {
   return role === 'super_admin' || role === 'admin';
+}
+
+export const REGION_TO_BRANCH_ID: Record<string, string> = {
+  'Gauteng North': 'br-gn',
+  Limpopo: 'br-lp',
+  'Western Cape': 'br-wc',
+  'KwaZulu-Natal': 'br-kzn',
+};
+
+export function resolveUserBranchId(user: Pick<UserRecord, 'branchId' | 'region'>): string {
+  return user.branchId || REGION_TO_BRANCH_ID[user.region] || 'br-gn';
+}
+
+export function resolveScopedBranchId(
+  effectiveRole: RoleKey,
+  user: UserRecord | null,
+  selectedBranchId: string,
+  multiBranchEnabled: boolean
+): string {
+  if (!multiBranchEnabled) return 'all';
+  if (effectiveRole === 'super_admin') {
+    return selectedBranchId || 'all';
+  }
+  return user ? resolveUserBranchId(user) : 'br-gn';
 }
 
 export function canBroadcastNotifications(role: RoleKey): boolean {

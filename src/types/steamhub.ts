@@ -11,8 +11,24 @@ export type NavSection =
   | 'home'
   | 'overview'
   | 'analytics'
+  | 'branches'
+  | 'school_portal'
   | 'hub'
   | 'content'
+  | 'courses'
+  | 'live_classes'
+  | 'attendance'
+  | 'cbse_exams'
+  | 'behaviour'
+  | 'whatsapp_alerts'
+  | 'ai_lessons'
+  | 'finance_accounting'
+  | 'student_portfolio'
+  | 'report_cards'
+  | 'staff_payroll'
+  | 'parent_booking'
+  | 'transport_tracker'
+  | 'mobile_app'
   | 'pages'
   | 'forms'
   | 'groups'
@@ -32,6 +48,20 @@ export type RegionName =
   | 'Western Cape'
   | 'KwaZulu-Natal'
   | 'All Regions';
+
+export interface BranchRecord {
+  id: string;
+  schoolId?: string;
+  code: string;
+  name: string;
+  region: Exclude<RegionName, 'All Regions'>;
+  city: string;
+  address: string;
+  phone: string;
+  principalName: string;
+  status: 'active' | 'inactive';
+  createdAt: string;
+}
 
 export type AppCategory = 'Coding' | 'Robotics' | 'Design' | 'Science' | 'Maths' | 'Skills';
 
@@ -53,6 +83,10 @@ export interface UserRecord {
   role: RoleKey;
   status: 'active' | 'disabled';
   region: Exclude<RegionName, 'All Regions'>;
+  branchId?: string;
+  schoolId?: string;
+  twoFactorEnabled?: boolean;
+  twoFactorMethod?: 'totp' | 'email';
   avatarEmoji: string;
   avatarUrl?: string;
   bio?: string;
@@ -133,6 +167,7 @@ export interface GroupProject {
   name: string;
   courseName: string;
   region: Exclude<RegionName, 'All Regions'>;
+  branchId?: string;
   teacherName: string;
   memberIds: string[];
   notes: string;
@@ -150,6 +185,7 @@ export interface InvoiceRecord {
   learnerId: string;
   learnerName: string;
   parentId?: string;
+  branchId?: string;
   courseName: string;
   amountZar: number;
   status: 'paid' | 'pending' | 'overdue';
@@ -165,6 +201,7 @@ export interface MeetingRecord {
   topic: string;
   preferredDate: string;
   region: Exclude<RegionName, 'All Regions'>;
+  branchId?: string;
   status: 'requested' | 'approved' | 'declined';
   createdAt: string;
 }
@@ -443,6 +480,172 @@ export interface AiSiteEditPlan {
   };
 }
 
+export interface TwoFactorPolicy {
+  enforcement: 'optional' | 'staff_and_admin' | 'all_roles';
+  allowTotp: boolean;
+  allowEmailOtp: boolean;
+  issuerName: string;
+}
+
+export type CourseLessonSource = 'html5_vault' | 'youtube' | 'vimeo' | 'pdf' | 'quiz';
+
+export interface OnlineCourseLesson {
+  id: string;
+  title: string;
+  source: CourseLessonSource;
+  durationMinutes: number;
+  /** Safe HTTPS YouTube/Vimeo embed URL or protected vault videoId or PDF summary text */
+  resourceUrl?: string;
+  vaultVideoId?: string;
+  summary: string;
+  quizQuestion?: {
+    prompt: string;
+    options: string[];
+    correctIndex: number;
+  };
+}
+
+export interface OnlineCourseSection {
+  id: string;
+  title: string;
+  lessons: OnlineCourseLesson[];
+}
+
+export interface OnlineCourseEnrollment {
+  userId: string;
+  userName: string;
+  branchId: string;
+  paidAmountZar: number;
+  completedLessonIds: string[];
+  enrolledAt: string;
+}
+
+export interface OnlineCourse {
+  id: string;
+  title: string;
+  category: AppCategory;
+  branchId: string | 'all';
+  instructorName: string;
+  description: string;
+  pricingType: 'free' | 'paid';
+  priceZar: number;
+  published: boolean;
+  sections: OnlineCourseSection[];
+  enrollments: OnlineCourseEnrollment[];
+  updatedAt: string;
+}
+
+export interface QrAttendanceRecord {
+  id: string;
+  userId: string;
+  userName: string;
+  role: RoleKey;
+  branchId: string;
+  cardCode: string;
+  date: string;
+  clockInAt: string;
+  clockOutAt?: string;
+  status: 'on_time' | 'late';
+  scanMethod: 'webcam_qr' | 'external_scanner' | 'manual_id';
+  hoursWorked?: number;
+}
+
+export type LiveClassProvider = 'zoom' | 'gmeet';
+
+export interface LiveJoinLog {
+  id: string;
+  userId: string;
+  userName: string;
+  role: RoleKey;
+  branchId: string;
+  joinedAt: string;
+}
+
+export interface LiveClassSession {
+  id: string;
+  provider: LiveClassProvider;
+  title: string;
+  courseName: string;
+  branchId: string;
+  hostName: string;
+  targetGrade: string;
+  targetRoles: RoleKey[];
+  scheduledFor: string;
+  durationMinutes: number;
+  meetingUrl: string;
+  meetingCode: string;
+  status: 'scheduled' | 'live' | 'ended';
+  joinLogs: LiveJoinLog[];
+}
+
+export type CbseGrade = 'A1' | 'A2' | 'B1' | 'B2' | 'C1' | 'C2' | 'D' | 'E';
+
+export interface CbseSubjectScore {
+  id: string;
+  subject: string;
+  periodicTest10: number;
+  notebook5: number;
+  enrichment5: number;
+  termExam80: number;
+}
+
+export interface CbseExamRecord {
+  id: string;
+  learnerId: string;
+  learnerName: string;
+  rollNumber: string;
+  gradeSection: string;
+  branchId: string;
+  term: 'Term 1' | 'Term 2';
+  termWeightPct: number;
+  attendancePct: number;
+  teacherRemarks: string;
+  coScholasticGrade: 'A' | 'B' | 'C';
+  subjects: CbseSubjectScore[];
+  updatedAt: string;
+}
+
+export interface BehaviourCategory {
+  id: string;
+  label: string;
+  kind: 'merit' | 'issue';
+  points: number;
+}
+
+export interface BehaviourRecord {
+  id: string;
+  learnerId: string;
+  learnerName: string;
+  branchId: string;
+  categoryLabel: string;
+  kind: 'merit' | 'issue';
+  points: number;
+  notes: string;
+  recordedBy: string;
+  createdAt: string;
+}
+
+export interface TransportRoute {
+  id: string;
+  routeName: string;
+  branchId: string;
+  vehiclePlate: string;
+  driverName: string;
+  driverPhone: string;
+  stops: string[];
+  etaLabel: string;
+}
+
+export interface TimetableSlot {
+  id: string;
+  day: 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri';
+  time: string;
+  subject: string;
+  room: string;
+  teacherName: string;
+  branchId: string;
+}
+
 export interface AddonConfig {
   id: string;
   name: string;
@@ -450,7 +653,59 @@ export interface AddonConfig {
   category: 'AI' | 'Security' | 'Media' | 'Learning' | 'Operations' | 'Custom';
   enabled: boolean;
   builtin: boolean;
+  superAdminOnly?: boolean;
+  priceMonthlyZar?: number;
+  priceAnnualZar?: number;
   configSummary?: string;
+}
+
+export interface SystemPricingConfig {
+  enabled: boolean;
+  currency: 'ZAR';
+  defaultBillingCycle: 'monthly' | 'annual';
+  baseSystemPriceMonthlyZar: number;
+  baseSystemPriceAnnualZar: number;
+  perBranchPriceMonthlyZar: number;
+  perBranchPriceAnnualZar: number;
+  includedBranches: number;
+  trialDays: number;
+  allowSchoolSelfSignup: boolean;
+  paymentGatewayLabel: string;
+}
+
+export interface SchoolCustomHomePage {
+  theme: HomePageTheme;
+  eyebrow: string;
+  headline: string;
+  subheadline: string;
+  primaryCtaLabel: string;
+  heroImageUrl: string;
+  footerNote: string;
+}
+
+export interface SchoolOrganization {
+  id: string;
+  name: string;
+  code: string;
+  schoolType: 'Primary School' | 'High School' | 'Combined Academy' | 'TVET / College' | 'STEM Center';
+  ownerUserId: string;
+  ownerName: string;
+  ownerEmail: string;
+  region: Exclude<RegionName, 'All Regions'>;
+  city: string;
+  phone: string;
+  billingCycle: 'monthly' | 'annual';
+  paidAddonIds: string[];
+  extraBranchesPurchased: number;
+  branchIds: string[];
+  websiteMode: 'built_in_homepage' | 'external_link';
+  externalWebsiteUrl?: string;
+  customHomePage?: SchoolCustomHomePage;
+  subscriptionStatus: 'active' | 'pending_payment' | 'trial' | 'suspended';
+  lastPaymentRef?: string;
+  lastPaymentAmountZar: number;
+  paidAt?: string;
+  createdAt: string;
 }
 
 export interface SecuritySettings {
@@ -477,6 +732,8 @@ export interface PlatformSettings {
   allowInAppRolePreview: boolean;
   customCourses: string[];
   security: SecuritySettings;
+  twoFactor: TwoFactorPolicy;
+  pricing: SystemPricingConfig;
   homePage: HomePageConfig;
   loginPage: LoginPageConfig;
   whatsapp: WhatsAppConfig;
@@ -488,8 +745,18 @@ export interface PlatformSettings {
 
 export interface AppStateData {
   users: UserRecord[];
+  schools: SchoolOrganization[];
+  branches: BranchRecord[];
   apps: SteamApp[];
   content: ContentItem[];
+  onlineCourses: OnlineCourse[];
+  attendanceLogs: QrAttendanceRecord[];
+  liveClasses: LiveClassSession[];
+  cbseExams: CbseExamRecord[];
+  behaviourRecords: BehaviourRecord[];
+  behaviourCategories: BehaviourCategory[];
+  transportRoutes: TransportRoute[];
+  timetableSlots: TimetableSlot[];
   submissions: SubmissionRecord[];
   formSubmissions: FormSubmissionRecord[];
   groups: GroupProject[];

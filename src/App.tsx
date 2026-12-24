@@ -22,24 +22,40 @@ import {
   X,
   FileText,
   ClipboardList,
+  Building2,
+  GraduationCap,
+  Video,
+  QrCode,
+  FileSpreadsheet,
+  HeartHandshake,
+  Smartphone,
+  Sparkles,
+  DollarSign,
+  Bus,
 } from 'lucide-react';
 import type {
   AppStateData,
+  BranchRecord,
   ContentItem,
   FormSubmissionRecord,
   HomePageTheme,
   NavSection,
   PlatformSettings,
   RoleKey,
+  SchoolOrganization,
   SteamApp,
   UserRecord,
 } from './types/steamhub';
 import {
+  REGION_TO_BRANCH_ID,
   ROLE_LABELS,
   canUserAccessSection,
   getEffectiveSections,
   isAddonEnabled,
   isAdminRole,
+  isSuperAdmin,
+  resolveScopedBranchId,
+  resolveUserBranchId,
 } from './utils/rbac';
 import { COURSES } from './data/seedData';
 import {
@@ -76,6 +92,22 @@ import { ContentLibraryView } from './components/ContentLibraryView';
 import { UsersAdminView } from './components/UsersAdminView';
 import { NotificationsView } from './components/NotificationsView';
 import { ProfileView } from './components/ProfileView';
+import { BranchesView } from './components/BranchesView';
+import { MobileAppView } from './components/MobileAppView';
+import { OnlineCoursesView } from './components/OnlineCoursesView';
+import { QrAttendanceView } from './components/QrAttendanceView';
+import { LiveClassesView } from './components/LiveClassesView';
+import { CbseExamsView } from './components/CbseExamsView';
+import { BehaviourRecordsView } from './components/BehaviourRecordsView';
+import { SchoolPortalView } from './components/SchoolPortalView';
+import { WhatsAppAlertsView } from './components/WhatsAppAlertsView';
+import { AiLessonPlannerView } from './components/AiLessonPlannerView';
+import { FinanceAccountingView } from './components/FinanceAccountingView';
+import { StudentPortfolioView } from './components/StudentPortfolioView';
+import { ReportCardsView } from './components/ReportCardsView';
+import { StaffPayrollView } from './components/StaffPayrollView';
+import { ParentBookingView } from './components/ParentBookingView';
+import { LoctransieTransportView } from './components/LoctransieTransportView';
 import {
   AuditLogView,
   BillingView,
@@ -88,9 +120,25 @@ import {
 const NAV_META: Record<NavSection, { label: string; icon: React.ComponentType<{ className?: string }> }> = {
   home: { label: 'Home Page', icon: Home },
   overview: { label: 'Overview', icon: LayoutDashboard },
+  school_portal: { label: 'My School', icon: Building2 },
+  branches: { label: 'Branches', icon: Building2 },
   analytics: { label: 'Analytics', icon: BarChart3 },
   hub: { label: 'Innovator Hub', icon: Rocket },
   content: { label: 'Content', icon: BookOpen },
+  courses: { label: 'Online Courses', icon: GraduationCap },
+  live_classes: { label: 'Live Classes', icon: Video },
+  attendance: { label: 'QR Attendance', icon: QrCode },
+  cbse_exams: { label: 'CBSE Exams', icon: FileSpreadsheet },
+  behaviour: { label: 'Behaviour', icon: HeartHandshake },
+  whatsapp_alerts: { label: 'WhatsApp Alerts', icon: MessageSquare },
+  ai_lessons: { label: 'AI Lesson Planner', icon: Sparkles },
+  finance_accounting: { label: 'Finance & Tuition', icon: DollarSign },
+  student_portfolio: { label: 'Student Portfolio', icon: Trophy },
+  report_cards: { label: 'Report Cards', icon: FileSpreadsheet },
+  staff_payroll: { label: 'Staff Payroll', icon: Users },
+  parent_booking: { label: 'Parent Bookings', icon: CalendarDays },
+  transport_tracker: { label: 'Loctransie Transport', icon: Bus },
+  mobile_app: { label: 'Mobile App', icon: Smartphone },
   pages: { label: 'Custom Pages', icon: FileText },
   forms: { label: 'Campus Forms', icon: ClipboardList },
   groups: { label: 'Groups', icon: FolderKanban },
@@ -110,6 +158,7 @@ function SteamHubApp() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadThemePreference());
   const [activeUserId, setActiveUserId] = useState<string | null>(() => loadLastUserId());
   const [rolePreview, setRolePreview] = useState<RoleKey | null>(null);
+  const [selectedBranchId, setSelectedBranchId] = useState<string>('all');
   const [section, setSection] = useState<NavSection>('overview');
   const [selectedCustomPageId, setSelectedCustomPageId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -231,6 +280,32 @@ function SteamHubApp() {
     };
   }, []);
 
+  // Hydrate registered schools from server when authenticated
+  useEffect(() => {
+    if (!hasServerAuth) return;
+    let cancelled = false;
+    getAuthHeaders()
+      .then((headers) => fetch('/api/schools', { headers, credentials: 'same-origin' }))
+      .then(async (resp) => {
+        if (!resp.ok || cancelled) return;
+        const payload = await resp.json().catch(() => null);
+        if (Array.isArray(payload?.schools) && payload.schools.length > 0 && !cancelled) {
+          setData((prev) => {
+            const incoming = payload.schools as SchoolOrganization[];
+            const byId = new Map(prev.schools.map((s) => [s.id, s]));
+            for (const s of incoming) {
+              byId.set(s.id, s);
+            }
+            return { ...prev, schools: [...byId.values()] };
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [hasServerAuth]);
+
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => {
@@ -255,9 +330,38 @@ function SteamHubApp() {
     return activeUser.role;
   }, [activeUser, rolePreview, data.siteConfig.allowInAppRolePreview]);
 
+  const activeSchool = useMemo(() => {
+    if (!activeUser) return null;
+    return (
+      data.schools.find(
+        (s) => s.id === activeUser.schoolId || s.ownerUserId === activeUser.id
+      ) || null
+    );
+  }, [data.schools, activeUser]);
+
+  const pricingEnabled = Boolean(data.siteConfig.pricing?.enabled);
+  const multiBranchEnabled = isAddonEnabled(data.siteConfig.addons, 'addon-multi-branch');
+  const scopedBranchId = resolveScopedBranchId(
+    effectiveRole,
+    activeUser,
+    selectedBranchId,
+    multiBranchEnabled
+  );
+  const activeBranchLabel = useMemo(() => {
+    if (scopedBranchId === 'all') return 'All Campuses';
+    return data.branches.find((b) => b.id === scopedBranchId)?.name || 'Assigned Campus';
+  }, [scopedBranchId, data.branches]);
+
   const navSections = useMemo(
-    () => getEffectiveSections(effectiveRole, activeUser, data.siteConfig.addons),
-    [effectiveRole, activeUser, data.siteConfig.addons]
+    () =>
+      getEffectiveSections(
+        effectiveRole,
+        activeUser,
+        data.siteConfig.addons,
+        activeSchool,
+        pricingEnabled
+      ),
+    [effectiveRole, activeUser, data.siteConfig.addons, activeSchool, pricingEnabled]
   );
 
   const sidebarPinnedPages = useMemo(() => {
@@ -269,15 +373,22 @@ function SteamHubApp() {
     });
   }, [navSections, data.siteConfig.customPages, effectiveRole]);
 
-  // Keep active section allowed for current role, addon config, and per-user access limits
+  // Keep active section allowed for current role, addon config, school plan, and per-user access limits
   useEffect(() => {
     if (
       activeUser &&
-      !canUserAccessSection(effectiveRole, section, activeUser, data.siteConfig.addons)
+      !canUserAccessSection(
+        effectiveRole,
+        section,
+        activeUser,
+        data.siteConfig.addons,
+        activeSchool,
+        pricingEnabled
+      )
     ) {
       setSection(navSections[0] || 'home');
     }
-  }, [activeUser, effectiveRole, section, data.siteConfig.addons, navSections]);
+  }, [activeUser, effectiveRole, section, data.siteConfig.addons, activeSchool, pricingEnabled, navSections]);
 
   const appendAudit = (action: string, target: string, detail: string) => {
     if (!activeUser) return;
@@ -348,6 +459,7 @@ function SteamHubApp() {
         role: srv.role,
         status: srv.status,
         region: srv.region,
+        ...(srv.schoolId ? { schoolId: srv.schoolId } : {}),
         avatarEmoji: '🚀',
         points: 0,
         streakDays: 1,
@@ -366,6 +478,26 @@ function SteamHubApp() {
     setHasServerAuth(true);
     setRolePreview(null);
     setSection('overview');
+  };
+
+  const handleSchoolRegistered = (payload: {
+    school: SchoolOrganization;
+    primaryBranch: BranchRecord;
+    user: UserRecord;
+    serverAuthed: boolean;
+  }) => {
+    setData((prev) => ({
+      ...prev,
+      schools: [payload.school, ...prev.schools.filter((s) => s.id !== payload.school.id)],
+      branches: [payload.primaryBranch, ...prev.branches],
+      users: [payload.user, ...prev.users.filter((u) => u.id !== payload.user.id)],
+    }));
+    setActiveUserId(payload.user.id);
+    saveLastUserId(payload.user.id);
+    setHasServerAuth(payload.serverAuthed);
+    setRolePreview(null);
+    setSection('school_portal');
+    showToast(`Welcome, ${payload.school.name}! School workspace activated.`);
   };
 
   const handleFirebaseAuthSuccess = (user: UserRecord) => {
@@ -504,6 +636,7 @@ function SteamHubApp() {
           onFirebaseAuthSuccess={handleFirebaseAuthSuccess}
           onServerAuthSuccess={handleServerAuthSuccess}
           onDemoSignIn={handleDemoSignIn}
+          onSchoolRegistered={handleSchoolRegistered}
         />
       </>
     );
@@ -542,7 +675,7 @@ function SteamHubApp() {
             <img
               src="/steam4kids-logo.png"
               alt="STEAM4Kids"
-              className="h-9 w-auto rounded bg-black px-1.5 py-0.5 object-contain border border-slate-800"
+              className="h-10 w-auto object-contain"
             />
           </div>
           <button
@@ -669,6 +802,28 @@ function SteamHubApp() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {multiBranchEnabled && isSuperAdmin(effectiveRole) && (
+              <select
+                aria-label="Switch active branch"
+                value={scopedBranchId}
+                onChange={(e) => setSelectedBranchId(e.target.value)}
+                className="hidden sm:block rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200"
+              >
+                <option value="all">Branch: All Campuses (Head Office)</option>
+                {data.branches.map((br) => (
+                  <option key={br.id} value={br.id}>
+                    {br.name} ({br.code})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {multiBranchEnabled && !isSuperAdmin(effectiveRole) && (
+              <span className="hidden md:inline-block text-xs font-medium text-slate-500 dark:text-slate-400 px-2">
+                Branch: {activeBranchLabel}
+              </span>
+            )}
+
             {isAdminRole(activeUser.role) && data.siteConfig.allowInAppRolePreview !== false && (
               <select
                 aria-label="Preview workspace as role"
@@ -724,6 +879,7 @@ function SteamHubApp() {
           {section === 'home' && (
             <HomePageView
               siteConfig={data.siteConfig}
+              activeSchool={activeSchool}
               content={data.content}
               activeUser={activeUser}
               effectiveRole={effectiveRole}
@@ -739,7 +895,277 @@ function SteamHubApp() {
               activeUser={activeUser}
               effectiveRole={effectiveRole}
               theme={theme}
+              scopedBranchId={scopedBranchId}
               onNavigate={handleNavigate}
+            />
+          )}
+
+          {section === 'school_portal' && isAdminRole(effectiveRole) && (
+            <SchoolPortalView
+              schools={data.schools}
+              activeSchool={activeSchool}
+              branches={data.branches}
+              users={data.users}
+              siteConfig={data.siteConfig}
+              activeUser={activeUser}
+              effectiveRole={effectiveRole}
+              onNavigate={handleNavigate}
+              onUpgradeSchool={async ({ schoolId, addAddonIds, addExtraBranches, billingCycle }) => {
+                if (hasServerAuth) {
+                  try {
+                    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+                    const resp = await fetch(`/api/schools/${encodeURIComponent(schoolId)}/upgrade`, {
+                      method: 'POST',
+                      headers,
+                      credentials: 'same-origin',
+                      body: JSON.stringify({ addAddonIds, addExtraBranches, billingCycle }),
+                    });
+                    const payload = await resp.json().catch(() => ({}));
+                    if (resp.ok && payload.school) {
+                      setData((prev) => ({
+                        ...prev,
+                        schools: prev.schools.map((s) => (s.id === schoolId ? payload.school : s)),
+                      }));
+                      showToast(`Plan updated (${payload.chargedZar > 0 ? `R${payload.chargedZar} paid` : 'unlocked'}).`);
+                      return;
+                    }
+                  } catch {
+                    // Fallback to local state
+                  }
+                }
+                setData((prev) => ({
+                  ...prev,
+                  schools: prev.schools.map((s) => {
+                    if (s.id !== schoolId) return s;
+                    const cycle = billingCycle || s.billingCycle;
+                    const branchRate =
+                      cycle === 'annual'
+                        ? prev.siteConfig.pricing.perBranchPriceAnnualZar
+                        : prev.siteConfig.pricing.perBranchPriceMonthlyZar;
+                    const addonsCost = addAddonIds.reduce((sum, id) => {
+                      const a = prev.siteConfig.addons.find((it) => it.id === id);
+                      if (!a) return sum;
+                      return sum + (cycle === 'annual' ? Number(a.priceAnnualZar ?? 0) : Number(a.priceMonthlyZar ?? 0));
+                    }, 0);
+                    const total = prev.siteConfig.pricing.enabled ? addonsCost + addExtraBranches * branchRate : 0;
+                    return {
+                      ...s,
+                      billingCycle: cycle,
+                      paidAddonIds: [...new Set([...s.paidAddonIds, ...addAddonIds])],
+                      extraBranchesPurchased: s.extraBranchesPurchased + addExtraBranches,
+                      lastPaymentRef: `UPG-${Date.now().toString(36).toUpperCase()}`,
+                      lastPaymentAmountZar: total,
+                      paidAt: new Date().toISOString(),
+                    };
+                  }),
+                }));
+                appendAudit('Upgraded school subscription', schoolId, `Added ${addAddonIds.length} addons, +${addExtraBranches} branches.`);
+                showToast('School features and branch slots unlocked.');
+              }}
+              onUpdateWebsite={async ({ schoolId, websiteMode, externalWebsiteUrl, customHomePage }) => {
+                if (hasServerAuth) {
+                  try {
+                    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+                    const resp = await fetch(`/api/schools/${encodeURIComponent(schoolId)}/website`, {
+                      method: 'PATCH',
+                      headers,
+                      credentials: 'same-origin',
+                      body: JSON.stringify({ websiteMode, externalWebsiteUrl, customHomePage }),
+                    });
+                    const payload = await resp.json().catch(() => ({}));
+                    if (resp.ok && payload.school) {
+                      setData((prev) => ({
+                        ...prev,
+                        schools: prev.schools.map((s) => (s.id === schoolId ? payload.school : s)),
+                      }));
+                      showToast('School home page / website updated.');
+                      return;
+                    }
+                  } catch {
+                    // Fallback to local state
+                  }
+                }
+                setData((prev) => ({
+                  ...prev,
+                  schools: prev.schools.map((s) =>
+                    s.id === schoolId
+                      ? { ...s, websiteMode, externalWebsiteUrl, ...(customHomePage ? { customHomePage } : {}) }
+                      : s
+                  ),
+                }));
+                appendAudit('Updated school website', schoolId, `Mode: ${websiteMode}`);
+                showToast('School home page / website updated.');
+              }}
+              onCreateSchoolBranch={async ({ schoolId, name, code, region, city, principalName, phone }) => {
+                if (hasServerAuth) {
+                  try {
+                    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+                    const resp = await fetch(`/api/schools/${encodeURIComponent(schoolId)}/branches`, {
+                      method: 'POST',
+                      headers,
+                      credentials: 'same-origin',
+                      body: JSON.stringify({ name, code, region, city, principalName, phone }),
+                    });
+                    const payload = await resp.json().catch(() => ({}));
+                    if (resp.ok && payload.branch && payload.school) {
+                      setData((prev) => ({
+                        ...prev,
+                        schools: prev.schools.map((s) => (s.id === schoolId ? payload.school : s)),
+                        branches: [...prev.branches, payload.branch],
+                      }));
+                      showToast(`Added branch "${name}".`);
+                      return;
+                    }
+                  } catch {
+                    // Fallback to local state
+                  }
+                }
+                const branchId = `br-${Date.now().toString(36)}`;
+                setData((prev) => ({
+                  ...prev,
+                  branches: [
+                    ...prev.branches,
+                    {
+                      id: branchId,
+                      schoolId,
+                      code,
+                      name,
+                      region,
+                      city,
+                      address: `${city} Campus`,
+                      phone,
+                      principalName,
+                      status: 'active',
+                      createdAt: new Date().toISOString(),
+                    },
+                  ],
+                  schools: prev.schools.map((s) =>
+                    s.id === schoolId ? { ...s, branchIds: [...s.branchIds, branchId] } : s
+                  ),
+                }));
+                appendAudit('Added school branch', name, `Added ${code} to ${schoolId}.`);
+                showToast(`Added branch "${name}".`);
+              }}
+              onToggleSchoolSubscriptionStatus={(schoolId) => {
+                setData((prev) => ({
+                  ...prev,
+                  schools: prev.schools.map((s) =>
+                    s.id === schoolId
+                      ? { ...s, subscriptionStatus: s.subscriptionStatus === 'active' ? 'suspended' : 'active' }
+                      : s
+                  ),
+                }));
+                showToast('Updated school subscription status.');
+              }}
+            />
+          )}
+
+          {section === 'branches' && (
+            <BranchesView
+              branches={data.branches}
+              activeSchool={activeSchool}
+              pricingEnabled={pricingEnabled}
+              includedBranches={data.siteConfig.pricing.includedBranches}
+              users={data.users}
+              invoices={data.invoices}
+              attendanceLogs={data.attendanceLogs}
+              onlineCourses={data.onlineCourses}
+              selectedBranchId={scopedBranchId}
+              effectiveRole={effectiveRole}
+              onSelectBranch={(brId) => {
+                setSelectedBranchId(brId);
+                const label = brId === 'all' ? 'All Campuses (Head Office)' : data.branches.find((b) => b.id === brId)?.name || brId;
+                showToast(`Switched active branch view to ${label}.`);
+              }}
+              onCreateBranch={(payload) => {
+                const id = `br-${Date.now().toString(36)}`;
+                setData((prev) => ({
+                  ...prev,
+                  branches: [
+                    ...prev.branches,
+                    {
+                      ...payload,
+                      id,
+                      status: 'active',
+                      createdAt: new Date().toISOString(),
+                    },
+                  ],
+                  schools: payload.schoolId
+                    ? prev.schools.map((s) =>
+                        s.id === payload.schoolId ? { ...s, branchIds: [...s.branchIds, id] } : s
+                      )
+                    : prev.schools,
+                }));
+                appendAudit('Created branch', payload.name, `Added campus ${payload.code} (${payload.region}).`);
+                showToast(`Branch "${payload.name}" added.`);
+              }}
+              onToggleBranchStatus={(branchId) => {
+                const target = data.branches.find((b) => b.id === branchId);
+                const nextStatus = target?.status === 'active' ? 'inactive' : 'active';
+                setData((prev) => ({
+                  ...prev,
+                  branches: prev.branches.map((b) => (b.id === branchId ? { ...b, status: nextStatus } : b)),
+                }));
+                if (target) appendAudit('Updated branch status', target.name, `Status set to ${nextStatus}.`);
+                showToast(`Branch status set to ${nextStatus}.`);
+              }}
+              onAssignUserBranch={(userId, branchId) => {
+                const targetUser = data.users.find((u) => u.id === userId);
+                const targetBranch = data.branches.find((b) => b.id === branchId);
+                setData((prev) => ({
+                  ...prev,
+                  users: prev.users.map((u) =>
+                    u.id === userId
+                      ? { ...u, branchId, ...(targetBranch ? { region: targetBranch.region } : {}) }
+                      : u
+                  ),
+                }));
+                if (targetUser && targetBranch) {
+                  appendAudit('Assigned staff branch', targetUser.displayName, `Scoped strictly to ${targetBranch.name}.`);
+                  showToast(`${targetUser.displayName} assigned to ${targetBranch.name}.`);
+                }
+              }}
+            />
+          )}
+
+          {section === 'mobile_app' && (
+            <MobileAppView
+              data={data}
+              activeUser={activeUser}
+              effectiveRole={effectiveRole}
+              scopedBranchId={scopedBranchId}
+              onPayInvoice={(invoiceId) => {
+                setData((prev) => ({
+                  ...prev,
+                  invoices: prev.invoices.map((i) =>
+                    i.id === invoiceId ? { ...i, status: 'paid', paidAt: new Date().toISOString().slice(0, 10) } : i
+                  ),
+                }));
+                appendAudit('Mobile fee payment', invoiceId.toUpperCase(), `Paid via Smart School Mobile App (${activeUser.displayName}).`);
+                showToast('Mobile fee payment completed.');
+              }}
+              onTriggerMobilePush={(title, body) => {
+                setData((prev) => ({
+                  ...prev,
+                  notifications: [
+                    {
+                      id: `ntf-${Date.now()}`,
+                      title,
+                      body,
+                      targetRole: 'all',
+                      targetRegion: activeUser.region,
+                      severity: 'info',
+                      senderId: activeUser.id,
+                      senderName: activeUser.displayName,
+                      readBy: [],
+                      createdAt: new Date().toISOString(),
+                    },
+                    ...prev.notifications,
+                  ],
+                }));
+                sendNativePushNotification(title, body);
+                showToast('Mobile push notification dispatched.');
+              }}
             />
           )}
 
@@ -987,9 +1413,321 @@ function SteamHubApp() {
             />
           )}
 
+          {section === 'whatsapp_alerts' && (
+            <WhatsAppAlertsView activeUser={activeUser} activeSchool={activeSchool} />
+          )}
+
+          {section === 'ai_lessons' && (
+            <AiLessonPlannerView activeUser={activeUser} activeSchool={activeSchool} />
+          )}
+
+          {section === 'finance_accounting' && (
+            <FinanceAccountingView activeUser={activeUser} activeSchool={activeSchool} />
+          )}
+
+          {section === 'student_portfolio' && (
+            <StudentPortfolioView activeUser={activeUser} activeSchool={activeSchool} />
+          )}
+
+          {section === 'report_cards' && (
+            <ReportCardsView activeUser={activeUser} activeSchool={activeSchool} />
+          )}
+
+          {section === 'staff_payroll' && (
+            <StaffPayrollView activeUser={activeUser} activeSchool={activeSchool} />
+          )}
+
+          {section === 'parent_booking' && (
+            <ParentBookingView activeUser={activeUser} activeSchool={activeSchool} />
+          )}
+
+          {section === 'transport_tracker' && (
+            <LoctransieTransportView activeUser={activeUser} activeSchool={activeSchool} />
+          )}
+
+          {section === 'courses' && (
+            <OnlineCoursesView
+              courses={data.onlineCourses}
+              activeUser={activeUser}
+              effectiveRole={effectiveRole}
+              scopedBranchId={scopedBranchId}
+              siteConfig={data.siteConfig}
+              onEnrollCourse={(courseId, paidAmountZar) => {
+                const target = data.onlineCourses.find((c) => c.id === courseId);
+                setData((prev) => ({
+                  ...prev,
+                  onlineCourses: prev.onlineCourses.map((c) => {
+                    if (c.id !== courseId) return c;
+                    if (c.enrollments.some((e) => e.userId === activeUser.id)) return c;
+                    return {
+                      ...c,
+                      enrollments: [
+                        ...c.enrollments,
+                        {
+                          userId: activeUser.id,
+                          userName: activeUser.displayName,
+                          branchId: resolveUserBranchId(activeUser),
+                          enrolledAt: new Date().toISOString(),
+                          paidAmountZar,
+                          completedLessonIds: [],
+                        },
+                      ],
+                    };
+                  }),
+                }));
+                appendAudit(
+                  'Course enrollment',
+                  target?.title || courseId,
+                  paidAmountZar > 0 ? `Paid R${paidAmountZar} checkout.` : 'Free enrollment.'
+                );
+                showToast(paidAmountZar > 0 ? `Enrolled & paid R${paidAmountZar}.` : 'Enrolled in course.');
+              }}
+              onToggleLessonComplete={(courseId, lessonId) => {
+                setData((prev) => ({
+                  ...prev,
+                  onlineCourses: prev.onlineCourses.map((c) => {
+                    if (c.id !== courseId) return c;
+                    const exists = c.enrollments.some((e) => e.userId === activeUser.id);
+                    const nextEnrollments = exists
+                      ? c.enrollments.map((e) => {
+                          if (e.userId !== activeUser.id) return e;
+                          const done = e.completedLessonIds.includes(lessonId);
+                          return {
+                            ...e,
+                            completedLessonIds: done
+                              ? e.completedLessonIds.filter((id) => id !== lessonId)
+                              : [...e.completedLessonIds, lessonId],
+                          };
+                        })
+                      : [
+                          ...c.enrollments,
+                          {
+                            userId: activeUser.id,
+                            userName: activeUser.displayName,
+                            branchId: resolveUserBranchId(activeUser),
+                            enrolledAt: new Date().toISOString(),
+                            paidAmountZar: 0,
+                            completedLessonIds: [lessonId],
+                          },
+                        ];
+                    return { ...c, enrollments: nextEnrollments };
+                  }),
+                }));
+                showToast('Course progress updated.');
+              }}
+              onCreateCourse={(course) => {
+                const id = `crs-${Date.now().toString(36)}`;
+                setData((prev) => ({
+                  ...prev,
+                  onlineCourses: [
+                    {
+                      ...course,
+                      id,
+                      enrollments: [],
+                      updatedAt: new Date().toISOString(),
+                    },
+                    ...prev.onlineCourses,
+                  ],
+                }));
+                appendAudit('Published online course', course.title, `Pricing: ${course.pricingType}.`);
+                showToast(`Created course "${course.title}".`);
+              }}
+              onToggleCoursePublished={(courseId) => {
+                setData((prev) => ({
+                  ...prev,
+                  onlineCourses: prev.onlineCourses.map((c) =>
+                    c.id === courseId ? { ...c, published: !c.published } : c
+                  ),
+                }));
+                showToast('Course publish status updated.');
+              }}
+            />
+          )}
+
+          {section === 'attendance' && (
+            <QrAttendanceView
+              logs={data.attendanceLogs}
+              users={data.users}
+              branches={data.branches}
+              activeUser={activeUser}
+              effectiveRole={effectiveRole}
+              scopedBranchId={scopedBranchId}
+              onScanAttendance={({ userId, cardCode, scanMethod }) => {
+                const target = data.users.find((u) => u.id === userId);
+                if (!target) return;
+                const now = new Date();
+                const dateStr = now.toISOString().slice(0, 10);
+                const hh = String(now.getHours()).padStart(2, '0');
+                const mm = String(now.getMinutes()).padStart(2, '0');
+                const timeStr = `${hh}:${mm}`;
+                const isLate = now.getHours() > 8 || (now.getHours() === 8 && now.getMinutes() > 0);
+                const branchId = resolveUserBranchId(target);
+                setData((prev) => ({
+                  ...prev,
+                  attendanceLogs: [
+                    {
+                      id: `att-${Date.now().toString(36)}`,
+                      userId: target.id,
+                      userName: target.displayName,
+                      role: target.role,
+                      branchId,
+                      cardCode,
+                      date: dateStr,
+                      clockInAt: timeStr,
+                      status: isLate ? 'late' : 'on_time',
+                      scanMethod,
+                    },
+                    ...prev.attendanceLogs,
+                  ],
+                }));
+                appendAudit('QR attendance check-in', target.displayName, `${cardCode} via ${scanMethod} at ${timeStr}.`);
+                showToast(`${target.displayName} checked in at ${timeStr}.`);
+              }}
+              onClockOut={(recordId) => {
+                const now = new Date();
+                const outTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+                setData((prev) => ({
+                  ...prev,
+                  attendanceLogs: prev.attendanceLogs.map((l) => {
+                    if (l.id !== recordId) return l;
+                    const [inH, inM] = l.clockInAt.split(':').map((n) => Number(n) || 0);
+                    const startMins = inH * 60 + inM;
+                    const endMins = now.getHours() * 60 + now.getMinutes();
+                    const diffHours = Math.max(0.25, Number(((endMins - startMins) / 60).toFixed(2)));
+                    return {
+                      ...l,
+                      clockOutAt: outTime,
+                      hoursWorked: diffHours,
+                    };
+                  }),
+                }));
+                showToast(`Clock-out recorded at ${outTime}.`);
+              }}
+            />
+          )}
+
+          {section === 'live_classes' && (
+            <LiveClassesView
+              sessions={data.liveClasses}
+              addons={data.siteConfig.addons}
+              activeUser={activeUser}
+              effectiveRole={effectiveRole}
+              scopedBranchId={scopedBranchId}
+              onCreateSession={(payload) => {
+                const id = `lc-${Date.now().toString(36)}`;
+                setData((prev) => ({
+                  ...prev,
+                  liveClasses: [
+                    {
+                      ...payload,
+                      id,
+                      status: 'scheduled',
+                      joinLogs: [],
+                    },
+                    ...prev.liveClasses,
+                  ],
+                }));
+                appendAudit('Scheduled live class', payload.title, `Provider: ${payload.provider} (${payload.targetGrade}).`);
+                showToast(`Scheduled ${payload.provider === 'zoom' ? 'Zoom' : 'Google Meet'} session.`);
+              }}
+              onJoinSession={(sessionId) => {
+                setData((prev) => ({
+                  ...prev,
+                  liveClasses: prev.liveClasses.map((s) => {
+                    if (s.id !== sessionId) return s;
+                    const already = s.joinLogs.some((j) => j.userId === activeUser.id);
+                    return {
+                      ...s,
+                      joinLogs: already
+                        ? s.joinLogs
+                        : [
+                            ...s.joinLogs,
+                            {
+                              id: `lj-${Date.now().toString(36)}`,
+                              userId: activeUser.id,
+                              userName: activeUser.displayName,
+                              role: effectiveRole,
+                              branchId: resolveUserBranchId(activeUser),
+                              joinedAt: new Date().toISOString(),
+                            },
+                          ],
+                    };
+                  }),
+                }));
+                showToast('Attendance logged for live class.');
+              }}
+              onUpdateSessionStatus={(sessionId, nextStatus) => {
+                setData((prev) => ({
+                  ...prev,
+                  liveClasses: prev.liveClasses.map((s) => (s.id === sessionId ? { ...s, status: nextStatus } : s)),
+                }));
+                showToast(`Session marked ${nextStatus}.`);
+              }}
+            />
+          )}
+
+          {section === 'cbse_exams' && (
+            <CbseExamsView
+              exams={data.cbseExams}
+              activeUser={activeUser}
+              effectiveRole={effectiveRole}
+              scopedBranchId={scopedBranchId}
+              onUpdateExam={(updated) => {
+                setData((prev) => {
+                  const exists = prev.cbseExams.some((ex) => ex.id === updated.id);
+                  return {
+                    ...prev,
+                    cbseExams: exists
+                      ? prev.cbseExams.map((ex) => (ex.id === updated.id ? updated : ex))
+                      : [updated, ...prev.cbseExams],
+                  };
+                });
+                appendAudit('Saved CBSE report card', updated.learnerName, `${updated.term} (${updated.termWeightPct}% weightage).`);
+                showToast(`CBSE report saved for ${updated.learnerName}.`);
+              }}
+            />
+          )}
+
+          {section === 'behaviour' && (
+            <BehaviourRecordsView
+              records={data.behaviourRecords}
+              categories={data.behaviourCategories}
+              users={data.users}
+              activeUser={activeUser}
+              effectiveRole={effectiveRole}
+              scopedBranchId={scopedBranchId}
+              onAddRecord={(payload) => {
+                const id = `bh-${Date.now().toString(36)}`;
+                setData((prev) => ({
+                  ...prev,
+                  behaviourRecords: [
+                    {
+                      ...payload,
+                      id,
+                      createdAt: new Date().toISOString(),
+                    },
+                    ...prev.behaviourRecords,
+                  ],
+                }));
+                appendAudit('Logged conduct record', payload.learnerName, `${payload.categoryLabel} (${payload.points > 0 ? `+${payload.points}` : payload.points}).`);
+                showToast(`Recorded ${payload.categoryLabel} for ${payload.learnerName}.`);
+              }}
+              onAddCategory={(payload) => {
+                const id = `bc-${Date.now().toString(36)}`;
+                setData((prev) => ({
+                  ...prev,
+                  behaviourCategories: [...prev.behaviourCategories, { ...payload, id }],
+                }));
+                showToast(`Added conduct category "${payload.label}".`);
+              }}
+            />
+          )}
+
           {section === 'users' && (
             <UsersAdminView
               users={data.users}
+              branches={data.branches}
+              scopedBranchId={scopedBranchId}
               apps={data.apps}
               availableCourses={data.siteConfig.customCourses?.length ? data.siteConfig.customCourses : [...COURSES]}
               activeUser={activeUser}
@@ -1004,6 +1742,8 @@ function SteamHubApp() {
                   role: payload.role,
                   status: 'active',
                   region: payload.region,
+                  branchId: payload.branchId || REGION_TO_BRANCH_ID[payload.region] || 'br-gn',
+                  ...(activeUser.schoolId ? { schoolId: activeUser.schoolId } : {}),
                   avatarEmoji: '🌟',
                   points: 0,
                   streakDays: 0,
@@ -1073,6 +1813,7 @@ function SteamHubApp() {
               groups={data.groups}
               users={data.users}
               activeUser={activeUser}
+              scopedBranchId={scopedBranchId}
               onSaveNotes={(groupId, notes) => {
                 setData((prev) => ({
                   ...prev,
@@ -1110,6 +1851,7 @@ function SteamHubApp() {
               meetings={data.meetings}
               activeUser={activeUser}
               effectiveRole={effectiveRole}
+              scopedBranchId={scopedBranchId}
               onRequestMeeting={(payload) => {
                 setData((prev) => ({
                   ...prev,
@@ -1122,6 +1864,7 @@ function SteamHubApp() {
                       topic: payload.topic,
                       preferredDate: payload.preferredDate,
                       region: payload.region,
+                      branchId: scopedBranchId === 'all' ? resolveUserBranchId(activeUser) : scopedBranchId,
                       status: 'requested',
                       createdAt: new Date().toISOString(),
                     },
@@ -1192,6 +1935,7 @@ function SteamHubApp() {
             <BillingView
               invoices={data.invoices}
               effectiveRole={effectiveRole}
+              scopedBranchId={scopedBranchId}
               onCreateInvoice={(payload) => {
                 const id = `inv-${Math.floor(110 + Math.random() * 880)}`;
                 setData((prev) => ({
@@ -1206,6 +1950,7 @@ function SteamHubApp() {
                       amountZar: payload.amountZar,
                       status: 'pending',
                       dueDate: payload.dueDate,
+                      branchId: scopedBranchId === 'all' ? resolveUserBranchId(activeUser) : scopedBranchId,
                     },
                     ...prev.invoices,
                   ],
@@ -1292,6 +2037,7 @@ function SteamHubApp() {
               siteConfig={data.siteConfig}
               formSubmissions={data.formSubmissions}
               hasServerAuth={hasServerAuth}
+              effectiveRole={effectiveRole}
               onSaveConfig={(nextConfig, auditLabel) => {
                 saveSiteConfig(nextConfig, auditLabel);
                 showToast(auditLabel);
@@ -1318,6 +2064,9 @@ function SteamHubApp() {
               offlineQueueCount={data.offlineQueue.length}
               offlineSavedLessonsCount={data.content.filter((c) => c.offlineSaved).length}
               onSyncNow={handleSyncNow}
+              hasServerAuth={hasServerAuth}
+              twoFactorAddonEnabled={isAddonEnabled(data.siteConfig.addons, 'addon-two-factor-auth')}
+              twoFactorPolicy={data.siteConfig.twoFactor}
               onUpdateProfile={(updates) => {
                 setData((prev) => ({
                   ...prev,

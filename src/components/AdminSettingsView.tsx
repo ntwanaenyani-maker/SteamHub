@@ -3,6 +3,8 @@ import {
   ArrowDown,
   ArrowUp,
   Bot,
+  Building2,
+  CreditCard,
   FileText,
   KeyRound,
   LayoutTemplate,
@@ -28,7 +30,7 @@ import type {
   PlatformSettings,
   RoleKey,
 } from '../types/steamhub';
-import { ALL_ASSIGNABLE_SECTIONS, ROLE_LABELS, ROLE_PERMISSIONS } from '../utils/rbac';
+import { ALL_ASSIGNABLE_SECTIONS, ROLE_LABELS, ROLE_PERMISSIONS, isSuperAdmin } from '../utils/rbac';
 import {
   HOME_THEME_EDITORIAL_IMAGE,
   HOME_THEME_MIDNIGHT_IMAGE,
@@ -45,6 +47,7 @@ interface AdminSettingsViewProps {
   siteConfig: PlatformSettings;
   formSubmissions: FormSubmissionRecord[];
   hasServerAuth: boolean;
+  effectiveRole?: RoleKey;
   onSaveConfig: (next: PlatformSettings, auditLabel: string) => void;
   onNavigate: (section: NavSection) => void;
   onOpenCustomPage: (pageId: string) => void;
@@ -59,6 +62,7 @@ type SettingsTab =
   | 'ai_builder'
   | 'security'
   | 'addons'
+  | 'pricing'
   | 'general'
   | 'roles';
 
@@ -72,9 +76,25 @@ const SECTION_KIND_LABELS: Record<HomePageSection['kind'], string> = {
 const NAV_LABELS_SHORT: Record<NavSection, string> = {
   home: 'Home Page',
   overview: 'Overview',
+  school_portal: 'My School',
+  branches: 'Branches',
   analytics: 'Analytics',
   hub: 'Innovator Hub',
   content: 'Content Library',
+  courses: 'Online Courses',
+  live_classes: 'Live Classes',
+  attendance: 'QR Attendance',
+  cbse_exams: 'CBSE Exams',
+  behaviour: 'Behaviour',
+  whatsapp_alerts: 'WhatsApp Alerts',
+  ai_lessons: 'AI Lesson Planner',
+  finance_accounting: 'Finance & Tuition',
+  student_portfolio: 'Student Portfolio',
+  report_cards: 'Report Cards',
+  staff_payroll: 'Staff Payroll',
+  parent_booking: 'Parent Bookings',
+  transport_tracker: 'Loctransie Transport',
+  mobile_app: 'Mobile App',
   pages: 'Custom Pages',
   forms: 'Campus Forms',
   groups: 'Groups',
@@ -93,10 +113,12 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   siteConfig,
   formSubmissions,
   hasServerAuth,
+  effectiveRole = 'admin',
   onSaveConfig,
   onNavigate,
   onOpenCustomPage,
 }) => {
+  const canSuperToggle = isSuperAdmin(effectiveRole);
   const [tab, setTab] = useState<SettingsTab>('home');
   const [draft, setDraft] = useState<PlatformSettings>(siteConfig);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
@@ -270,6 +292,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
             { id: 'ai_builder', label: 'AI Builder', icon: Bot },
             { id: 'security', label: 'Security Guard', icon: ShieldCheck },
             { id: 'addons', label: 'Addons', icon: Puzzle },
+            ...(canSuperToggle ? [{ id: 'pricing', label: 'Pricing & Plans', icon: CreditCard }] as const : []),
             { id: 'general', label: 'General', icon: Palette },
             { id: 'roles', label: 'Role Matrix', icon: Users },
           ] as const
@@ -1214,16 +1237,193 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
               </button>
             </div>
           </div>
+
+          <div className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Two-Factor Authentication (2FA) Sign-In Policy
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Require authenticator app (TOTP) or email OTP verification codes during sign-in.
+                </p>
+              </div>
+              {!canSuperToggle && (
+                <span className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                  Super Admin only
+                </span>
+              )}
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="sec-2fa-enf" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Role enforcement
+                </label>
+                <select
+                  id="sec-2fa-enf"
+                  disabled={!canSuperToggle}
+                  value={draft.twoFactor.enforcement}
+                  onChange={(e) =>
+                    commitDraft(
+                      {
+                        ...draft,
+                        twoFactor: {
+                          ...draft.twoFactor,
+                          enforcement: e.target.value as PlatformSettings['twoFactor']['enforcement'],
+                        },
+                      },
+                      `Updated 2FA enforcement to ${e.target.value}`
+                    )
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                >
+                  <option value="optional">Optional (per-user opt-in)</option>
+                  <option value="staff_and_admin">Required for Staff & Administrators</option>
+                  <option value="all_roles">Required for All Roles</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="sec-2fa-issuer" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Authenticator issuer label
+                </label>
+                <input
+                  id="sec-2fa-issuer"
+                  disabled={!canSuperToggle}
+                  value={draft.twoFactor.issuerName}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      twoFactor: { ...draft.twoFactor, issuerName: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                />
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canSuperToggle}
+                  checked={draft.twoFactor.allowTotp}
+                  onChange={(e) =>
+                    commitDraft(
+                      {
+                        ...draft,
+                        twoFactor: { ...draft.twoFactor, allowTotp: e.target.checked },
+                      },
+                      `${e.target.checked ? 'Enabled' : 'Disabled'} Authenticator App 2FA`
+                    )
+                  }
+                  className="w-4 h-4 accent-[#3B5BDB]"
+                />
+                Allow Authenticator App (TOTP)
+              </label>
+
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canSuperToggle}
+                  checked={draft.twoFactor.allowEmailOtp}
+                  onChange={(e) =>
+                    commitDraft(
+                      {
+                        ...draft,
+                        twoFactor: { ...draft.twoFactor, allowEmailOtp: e.target.checked },
+                      },
+                      `${e.target.checked ? 'Enabled' : 'Disabled'} Email OTP 2FA`
+                    )
+                  }
+                  className="w-4 h-4 accent-[#3B5BDB]"
+                />
+                Allow Email Verification Codes (OTP)
+              </label>
+            </div>
+          </div>
         </section>
       )}
 
       {/* TAB 3: ADDONS & MODULES */}
       {tab === 'addons' && (
         <div className="space-y-6">
+          {/* Super Admin Smart School Feature Switches */}
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Smart School feature modules (Super Admin control)
+                </h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Super Administrators can enable or disable any Smart School feature globally across navigation, campus portals, and login security.
+                </p>
+              </div>
+              {!canSuperToggle && (
+                <span className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                  Locked · Super Admin required
+                </span>
+              )}
+            </div>
+
+            <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {draft.addons
+                .filter((a) => a.superAdminOnly)
+                .map((addon) => (
+                  <article
+                    key={addon.id}
+                    className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${
+                      addon.enabled
+                        ? 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A]'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 opacity-75'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            {addon.category} · Super Admin Toggle
+                          </div>
+                          <h3 className="mt-0.5 text-sm font-bold text-slate-900 dark:text-slate-100">
+                            {addon.name}
+                          </h3>
+                        </div>
+                        <label
+                          className={`inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 ${
+                            canSuperToggle ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!canSuperToggle}
+                            checked={addon.enabled}
+                            onChange={(e) => {
+                              if (!canSuperToggle) return;
+                              const nextAddons = draft.addons.map((a) =>
+                                a.id === addon.id ? { ...a, enabled: e.target.checked } : a
+                              );
+                              commitDraft(
+                                { ...draft, addons: nextAddons },
+                                `${e.target.checked ? 'Enabled' : 'Disabled'} feature "${addon.name}"`
+                              );
+                            }}
+                            className="w-4 h-4 accent-[#3B5BDB]"
+                          />
+                          <span>{addon.enabled ? 'Enabled' : 'Disabled'}</span>
+                        </label>
+                      </div>
+                      <p className="mt-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {addon.description}
+                      </p>
+                    </div>
+                  </article>
+                ))}
+            </div>
+          </section>
+
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-4">
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Platform addons & feature modules
+                Core & custom platform addons
               </h2>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Toggle built-in capabilities on or off globally or configure custom extension modules. Disabling an addon updates navigation, chat assistant availability, and capture shields immediately.
@@ -1231,7 +1431,9 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
             </div>
 
             <div className="grid md:grid-cols-2 gap-4">
-              {draft.addons.map((addon) => (
+              {draft.addons
+                .filter((a) => !a.superAdminOnly)
+                .map((addon) => (
                 <article
                   key={addon.id}
                   className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${
@@ -1369,6 +1571,278 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
               Add addon
             </button>
           </form>
+        </div>
+      )}
+
+      {/* TAB: OPTIONAL PRICING & PLANS (SUPER ADMIN) */}
+      {tab === 'pricing' && canSuperToggle && (
+        <div className="space-y-6">
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Optional SaaS pricing &amp; institutional plans
+                </h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Optionally charge schools and institutions for base platform access, extra branch campuses, and individual addons — or toggle pricing off so all enabled modules are free.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('school_portal')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Building2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  Registered Schools
+                </button>
+                <button
+                  type="button"
+                  onClick={() => commitDraft(draft, 'Saved system and addon pricing')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-4 py-2 text-xs font-semibold cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                  Save pricing
+                </button>
+              </div>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0F172A] p-4">
+              <label className="flex items-start gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.pricing.enabled}
+                  onChange={(e) =>
+                    commitDraft(
+                      { ...draft, pricing: { ...draft.pricing, enabled: e.target.checked } },
+                      e.target.checked ? 'Enabled optional system pricing' : 'Disabled paid gating (all enabled modules free)'
+                    )
+                  }
+                  className="mt-0.5 w-4 h-4 accent-[#3B5BDB]"
+                />
+                <span>
+                  Enable paid plans &amp; addon billing
+                  <span className="block font-normal text-slate-500 dark:text-slate-400 mt-0.5">
+                    When disabled, schools only access features globally enabled by Super Admin without addon fees.
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.pricing.allowSchoolSelfSignup}
+                  onChange={(e) =>
+                    commitDraft(
+                      { ...draft, pricing: { ...draft.pricing, allowSchoolSelfSignup: e.target.checked } },
+                      e.target.checked ? 'Enabled school self-signup on login page' : 'Paused school self-signup'
+                    )
+                  }
+                  className="mt-0.5 w-4 h-4 accent-[#3B5BDB]"
+                />
+                <span>
+                  Allow schools / institutions to self-register &amp; pay on login page
+                  <span className="block font-normal text-slate-500 dark:text-slate-400 mt-0.5">
+                    Shows the &ldquo;Register Your School&rdquo; checkout wizard to new institutions.
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div>
+                <label htmlFor="pr-base-m" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Base system price · Monthly (ZAR)
+                </label>
+                <input
+                  id="pr-base-m"
+                  type="number"
+                  min={0}
+                  value={draft.pricing.baseSystemPriceMonthlyZar}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      pricing: { ...draft.pricing, baseSystemPriceMonthlyZar: Math.max(0, Number(e.target.value) || 0) },
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label htmlFor="pr-base-y" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Base system price · Annual (ZAR)
+                </label>
+                <input
+                  id="pr-base-y"
+                  type="number"
+                  min={0}
+                  value={draft.pricing.baseSystemPriceAnnualZar}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      pricing: { ...draft.pricing, baseSystemPriceAnnualZar: Math.max(0, Number(e.target.value) || 0) },
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label htmlFor="pr-inc-br" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Included main campuses
+                </label>
+                <input
+                  id="pr-inc-br"
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={draft.pricing.includedBranches}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      pricing: { ...draft.pricing, includedBranches: Math.max(1, Number(e.target.value) || 1) },
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label htmlFor="pr-br-m" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Extra branch campus · Monthly (ZAR)
+                </label>
+                <input
+                  id="pr-br-m"
+                  type="number"
+                  min={0}
+                  value={draft.pricing.perBranchPriceMonthlyZar}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      pricing: { ...draft.pricing, perBranchPriceMonthlyZar: Math.max(0, Number(e.target.value) || 0) },
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label htmlFor="pr-br-y" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Extra branch campus · Annual (ZAR)
+                </label>
+                <input
+                  id="pr-br-y"
+                  type="number"
+                  min={0}
+                  value={draft.pricing.perBranchPriceAnnualZar}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      pricing: { ...draft.pricing, perBranchPriceAnnualZar: Math.max(0, Number(e.target.value) || 0) },
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label htmlFor="pr-gw" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Payment gateway label
+                </label>
+                <input
+                  id="pr-gw"
+                  value={draft.pricing.paymentGatewayLabel}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      pricing: { ...draft.pricing, paymentGatewayLabel: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] overflow-x-auto">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Per-addon module pricing (ZAR)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Set Monthly and Annual prices for each addon. Set to <span className="font-mono">0</span> to include a module free inside every school&rsquo;s base subscription.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => commitDraft(draft, 'Updated per-addon pricing rates')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                Save rates
+              </button>
+            </div>
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400">
+                  <th className="py-2.5 px-4">Feature / Addon</th>
+                  <th className="py-2.5 px-4">Category</th>
+                  <th className="py-2.5 px-4">Global status</th>
+                  <th className="py-2.5 px-4">Monthly (ZAR)</th>
+                  <th className="py-2.5 px-4">Annual (ZAR)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {draft.addons.map((addon) => (
+                  <tr key={addon.id}>
+                    <td className="py-2.5 px-4">
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">{addon.name}</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">{addon.description}</div>
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300">{addon.category}</td>
+                    <td className="py-2.5 px-4">
+                      <span className={addon.enabled ? 'font-semibold text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}>
+                        {addon.enabled ? 'Enabled' : 'Disabled'}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 w-32">
+                      <input
+                        type="number"
+                        min={0}
+                        aria-label={`Monthly price for ${addon.name}`}
+                        value={addon.priceMonthlyZar ?? 0}
+                        onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value) || 0);
+                          setDraft({
+                            ...draft,
+                            addons: draft.addons.map((a) =>
+                              a.id === addon.id ? { ...a, priceMonthlyZar: val } : a
+                            ),
+                          });
+                        }}
+                        className="w-24 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                      />
+                    </td>
+                    <td className="py-2.5 px-4 w-32">
+                      <input
+                        type="number"
+                        min={0}
+                        aria-label={`Annual price for ${addon.name}`}
+                        value={addon.priceAnnualZar ?? 0}
+                        onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value) || 0);
+                          setDraft({
+                            ...draft,
+                            addons: draft.addons.map((a) =>
+                              a.id === addon.id ? { ...a, priceAnnualZar: val } : a
+                            ),
+                          });
+                        }}
+                        className="w-24 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
         </div>
       )}
 

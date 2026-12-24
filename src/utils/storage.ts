@@ -22,15 +22,62 @@ export function loadWorkspaceState(): AppStateData {
     const mergedAddons = (() => {
       const saved = Array.isArray(parsed.siteConfig?.addons) ? parsed.siteConfig.addons : [];
       if (saved.length === 0) return seed.siteConfig.addons;
-      const existingIds = new Set(saved.map((a) => a.id));
+      const defaultMetaById = new Map(seed.siteConfig.addons.map((a) => [a.id, a]));
+      const hydrated = saved.map((a) => {
+        const def = defaultMetaById.get(a.id);
+        return {
+          ...a,
+          ...(def?.superAdminOnly ? { superAdminOnly: true } : {}),
+          ...(typeof a.priceMonthlyZar !== 'number' && typeof def?.priceMonthlyZar === 'number'
+            ? { priceMonthlyZar: def.priceMonthlyZar }
+            : {}),
+          ...(typeof a.priceAnnualZar !== 'number' && typeof def?.priceAnnualZar === 'number'
+            ? { priceAnnualZar: def.priceAnnualZar }
+            : {}),
+        };
+      });
+      const existingIds = new Set(hydrated.map((a) => a.id));
       const missingDefaults = seed.siteConfig.addons.filter((a) => !existingIds.has(a.id));
-      return [...saved, ...missingDefaults];
+      return [...hydrated, ...missingDefaults];
     })();
 
     return {
       users: Array.isArray(parsed.users) && parsed.users.length ? parsed.users : seed.users,
+      schools: Array.isArray(parsed.schools) && parsed.schools.length ? parsed.schools : seed.schools,
+      branches: Array.isArray(parsed.branches) && parsed.branches.length ? parsed.branches : seed.branches,
       apps: Array.isArray(parsed.apps) && parsed.apps.length ? parsed.apps : seed.apps,
       content: mergedContent,
+      onlineCourses:
+        Array.isArray(parsed.onlineCourses) && parsed.onlineCourses.length
+          ? parsed.onlineCourses
+          : seed.onlineCourses,
+      attendanceLogs:
+        Array.isArray(parsed.attendanceLogs) && parsed.attendanceLogs.length
+          ? parsed.attendanceLogs
+          : seed.attendanceLogs,
+      liveClasses:
+        Array.isArray(parsed.liveClasses) && parsed.liveClasses.length
+          ? parsed.liveClasses
+          : seed.liveClasses,
+      cbseExams:
+        Array.isArray(parsed.cbseExams) && parsed.cbseExams.length
+          ? parsed.cbseExams
+          : seed.cbseExams,
+      behaviourRecords: Array.isArray(parsed.behaviourRecords)
+        ? parsed.behaviourRecords
+        : seed.behaviourRecords,
+      behaviourCategories:
+        Array.isArray(parsed.behaviourCategories) && parsed.behaviourCategories.length
+          ? parsed.behaviourCategories
+          : seed.behaviourCategories,
+      transportRoutes:
+        Array.isArray(parsed.transportRoutes) && parsed.transportRoutes.length
+          ? parsed.transportRoutes
+          : seed.transportRoutes,
+      timetableSlots:
+        Array.isArray(parsed.timetableSlots) && parsed.timetableSlots.length
+          ? parsed.timetableSlots
+          : seed.timetableSlots,
       submissions: Array.isArray(parsed.submissions) ? parsed.submissions : seed.submissions,
       formSubmissions: Array.isArray(parsed.formSubmissions)
         ? parsed.formSubmissions
@@ -54,6 +101,14 @@ export function loadWorkspaceState(): AppStateData {
             security: {
               ...seed.siteConfig.security,
               ...(parsed.siteConfig.security || {}),
+            },
+            twoFactor: {
+              ...seed.siteConfig.twoFactor,
+              ...(parsed.siteConfig.twoFactor || {}),
+            },
+            pricing: {
+              ...seed.siteConfig.pricing,
+              ...(parsed.siteConfig.pricing || {}),
             },
             homePage: {
               ...seed.siteConfig.homePage,

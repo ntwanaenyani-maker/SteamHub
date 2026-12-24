@@ -1,9 +1,28 @@
-import React, { useState } from 'react';
-import { Moon, Sun, ArrowRight, Lock, ChevronDown, ChevronUp } from 'lucide-react';
-import type { PlatformSettings, RegionName, RoleKey, UserRecord } from '../types/steamhub';
-import { ROLE_LABELS, isAddonEnabled } from '../utils/rbac';
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  Building2,
+  ChevronDown,
+  ChevronUp,
+  CreditCard,
+  Lock,
+  Mail,
+  Moon,
+  ShieldCheck,
+  Smartphone,
+  Sun,
+} from 'lucide-react';
+import type {
+  BranchRecord,
+  PlatformSettings,
+  RegionName,
+  RoleKey,
+  SchoolOrganization,
+  UserRecord,
+} from '../types/steamhub';
+import { ROLE_LABELS, formatZar, isAddonEnabled, isSafeActionTarget } from '../utils/rbac';
+import { HOME_THEME_EDITORIAL_IMAGE, createDefaultSiteConfig } from '../data/defaultSiteConfig';
 import { REGIONS } from '../data/seedData';
-import { createDefaultSiteConfig } from '../data/defaultSiteConfig';
 import { signInWithGoogle } from '../lib/firebase';
 import { PWAInstallButton } from './PWAControls';
 import { WhatsAppWidget } from './WhatsAppWidget';
@@ -15,6 +34,7 @@ export interface AuthenticatedServerUser {
   email: string;
   role: RoleKey;
   region: Exclude<RegionName, 'All Regions'>;
+  schoolId?: string;
   status: 'active' | 'disabled';
 }
 
@@ -25,6 +45,12 @@ interface LoginViewProps {
   onFirebaseAuthSuccess: (user: UserRecord) => void;
   onServerAuthSuccess: (user: AuthenticatedServerUser) => void;
   onDemoSignIn: (role: RoleKey, displayName?: string) => void;
+  onSchoolRegistered?: (payload: {
+    school: SchoolOrganization;
+    primaryBranch: BranchRecord;
+    user: UserRecord;
+    serverAuthed: boolean;
+  }) => void;
 }
 
 const ROLE_OPTIONS: { role: RoleKey; hint: string; demoUser: string }[] = [
@@ -44,11 +70,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onFirebaseAuthSuccess,
   onServerAuthSuccess,
   onDemoSignIn,
+  onSchoolRegistered,
 }) => {
   const effectiveConfig = siteConfig || createDefaultSiteConfig();
   const lp = effectiveConfig.loginPage;
+  const pricing = effectiveConfig.pricing;
   const isMidnight = effectiveConfig.homePage.theme === 'midnight';
   const [showLegacyForm, setShowLegacyForm] = useState(false);
+  const [showSchoolSignup, setShowSchoolSignup] = useState(false);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -60,6 +89,229 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
+
+  // School / Institution Signup & Checkout state
+  const [schName, setSchName] = useState('');
+  const [schType, setSchType] = useState<SchoolOrganization['schoolType']>('Combined Academy');
+  const [schRegion, setSchRegion] = useState<Exclude<RegionName, 'All Regions'>>('Gauteng North');
+  const [schCity, setSchCity] = useState('');
+  const [schPhone, setSchPhone] = useState('');
+  const [schOwnerName, setSchOwnerName] = useState('');
+  const [schUsername, setSchUsername] = useState('');
+  const [schEmail, setSchEmail] = useState('');
+  const [schPassword, setSchPassword] = useState('');
+  const [schCycle, setSchCycle] = useState<'monthly' | 'annual'>(pricing.defaultBillingCycle || 'monthly');
+  const [schExtraBranches, setSchExtraBranches] = useState(0);
+  const [schSelectedAddons, setSchSelectedAddons] = useState<string[]>([
+    'addon-online-courses',
+    'addon-qr-attendance',
+  ]);
+  const [schWebsiteMode, setSchWebsiteMode] = useState<'built_in_homepage' | 'external_link'>(
+    'built_in_homepage'
+  );
+  const [schExternalUrl, setSchExternalUrl] = useState('https://');
+  const [schHeadline, setSchHeadline] = useState('');
+  const [schBusy, setSchBusy] = useState(false);
+
+  const enabledAddons = useMemo(
+    () => effectiveConfig.addons.filter((a) => a.enabled),
+    [effectiveConfig.addons]
+  );
+
+  const schoolQuote = useMemo(() => {
+    if (!pricing.enabled) {
+      return { base: 0, branches: 0, addons: 0, total: 0 };
+    }
+    const base =
+      schCycle === 'annual' ? pricing.baseSystemPriceAnnualZar : pricing.baseSystemPriceMonthlyZar;
+    const branchRate =
+      schCycle === 'annual' ? pricing.perBranchPriceAnnualZar : pricing.perBranchPriceMonthlyZar;
+    const branchesCost = schExtraBranches * branchRate;
+    const addonsCost = schSelectedAddons.reduce((sum, id) => {
+      const found = enabledAddons.find((a) => a.id === id);
+      if (!found) return sum;
+      return (
+        sum +
+        (schCycle === 'annual'
+          ? Math.max(0, Number(found.priceAnnualZar ?? 0))
+          : Math.max(0, Number(found.priceMonthlyZar ?? 0)))
+      );
+    }, 0);
+    return {
+      base,
+      branches: branchesCost,
+      addons: addonsCost,
+      total: base + branchesCost + addonsCost,
+    };
+  }, [pricing, schCycle, schExtraBranches, schSelectedAddons, enabledAddons]);
+
+  // Two-Factor Verification state
+  const [pending2fa, setPending2fa] = useState<{
+    challengeToken: string;
+    methods: ('totp' | 'email')[];
+    maskedEmail: string;
+    displayName: string;
+  } | null>(null);
+  const [twoFaMethod, setTwoFaMethod] = useState<'totp' | 'email'>('email');
+  const [twoFaCode, setTwoFaCode] = useState('');
+  const [emailOtpNotice, setEmailOtpNotice] = useState<string | null>(null);
+  const [sendingOtp, setSendingOtp] = useState(false);
+
+  const handleSchoolSignupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (schWebsiteMode === 'external_link' && !isSafeActionTarget(schExternalUrl)) {
+      setError('Enter a valid public HTTPS URL for your existing school website (e.g. https://yourschool.org).');
+      return;
+    }
+    const cleanUser = schUsername.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+    if (cleanUser.length < 3 || schPassword.length < 8) {
+      setError('Enter a valid admin username (3+ characters) and password (8+ characters).');
+      return;
+    }
+    setSchBusy(true);
+    try {
+      const resp = await fetch('/api/schools/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          schoolName: schName.trim(),
+          schoolType: schType,
+          region: schRegion,
+          city: schCity.trim(),
+          phone: schPhone.trim(),
+          ownerName: schOwnerName.trim(),
+          username: cleanUser,
+          ownerEmail: schEmail.trim().toLowerCase(),
+          password: schPassword,
+          billingCycle: schCycle,
+          paidAddonIds: schSelectedAddons,
+          extraBranchesPurchased: schExtraBranches,
+          websiteMode: schWebsiteMode,
+          externalWebsiteUrl: schWebsiteMode === 'external_link' ? schExternalUrl.trim() : undefined,
+          customHomePage:
+            schWebsiteMode === 'built_in_homepage'
+              ? {
+                  theme: 'editorial',
+                  headline: schHeadline.trim() || `Welcome to ${schName.trim()}`,
+                }
+              : undefined,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data.school && data.user && onSchoolRegistered) {
+        const createdUser: UserRecord = {
+          id: data.user.uid,
+          username: data.user.username,
+          displayName: data.user.displayName,
+          email: data.user.email,
+          role: 'admin',
+          status: 'active',
+          region: data.user.region,
+          branchId: data.primaryBranch.id,
+          schoolId: data.school.id,
+          avatarEmoji: '🏫',
+          points: 0,
+          streakDays: 1,
+          courseIds: ['Coding Foundations'],
+          appIds: ['makecode', 'scratch', 'tinkercad'],
+          linkedLearnerIds: [],
+          lastActiveAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+        };
+        onSchoolRegistered({
+          school: data.school,
+          primaryBranch: data.primaryBranch,
+          user: createdUser,
+          serverAuthed: true,
+        });
+        return;
+      }
+      if (!resp.ok) {
+        setError(data.error || 'Could not register school account.');
+        return;
+      }
+    } catch {
+      // Fallback for offline local preview
+      if (onSchoolRegistered) {
+        const stamp = Date.now().toString(36).toUpperCase();
+        const schoolId = `sch-${Date.now().toString(36)}`;
+        const branchId = `br-${Date.now().toString(36)}`;
+        const userId = `u-${Date.now().toString(36)}`;
+        const school: SchoolOrganization = {
+          id: schoolId,
+          name: schName.trim(),
+          code: `SCH-${stamp.slice(-3)}`,
+          schoolType: schType,
+          ownerUserId: userId,
+          ownerName: schOwnerName.trim(),
+          ownerEmail: schEmail.trim().toLowerCase(),
+          region: schRegion,
+          city: schCity.trim(),
+          phone: schPhone.trim() || '+27 10 555 0100',
+          billingCycle: schCycle,
+          paidAddonIds: [...new Set(schSelectedAddons)],
+          extraBranchesPurchased: schExtraBranches,
+          branchIds: [branchId],
+          websiteMode: schWebsiteMode,
+          externalWebsiteUrl: schWebsiteMode === 'external_link' ? schExternalUrl.trim() : undefined,
+          customHomePage:
+            schWebsiteMode === 'built_in_homepage'
+              ? {
+                  theme: 'editorial',
+                  eyebrow: `${schName.trim()} · Portal`,
+                  headline: schHeadline.trim() || `Welcome to ${schName.trim()}`,
+                  subheadline: 'Connected school portal powered by SteamHub.',
+                  primaryCtaLabel: 'Open Courses',
+                  heroImageUrl: HOME_THEME_EDITORIAL_IMAGE,
+                  footerNote: `${schName.trim()} · School Portal`,
+                }
+              : undefined,
+          subscriptionStatus: 'active',
+          lastPaymentRef: `PAY-${stamp}`,
+          lastPaymentAmountZar: schoolQuote.total,
+          paidAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+        };
+        const primaryBranch: BranchRecord = {
+          id: branchId,
+          schoolId,
+          code: `${school.code}-01`,
+          name: `${schName.trim()} · Main Campus`,
+          region: schRegion,
+          city: schCity.trim(),
+          address: `${schCity.trim()} Campus`,
+          phone: school.phone,
+          principalName: schOwnerName.trim(),
+          status: 'active',
+          createdAt: new Date().toISOString(),
+        };
+        const user: UserRecord = {
+          id: userId,
+          username: cleanUser,
+          displayName: schOwnerName.trim(),
+          email: schEmail.trim().toLowerCase(),
+          role: 'admin',
+          status: 'active',
+          region: schRegion,
+          branchId,
+          schoolId,
+          avatarEmoji: '🏫',
+          points: 0,
+          streakDays: 1,
+          courseIds: ['Coding Foundations'],
+          appIds: ['makecode', 'scratch', 'tinkercad'],
+          linkedLearnerIds: [],
+          lastActiveAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+        };
+        onSchoolRegistered({ school, primaryBranch, user, serverAuthed: false });
+      }
+    } finally {
+      setSchBusy(false);
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     setError(null);
@@ -102,11 +354,84 @@ export const LoginView: React.FC<LoginViewProps> = ({
         setError(data.error || 'Authentication failed.');
         return;
       }
+      if (data.requires2fa && data.challengeToken) {
+        const methods = Array.isArray(data.methods) && data.methods.length > 0 ? data.methods : ['email'];
+        setPending2fa({
+          challengeToken: data.challengeToken,
+          methods,
+          maskedEmail: data.maskedEmail || 'your email',
+          displayName: data.userPreview?.displayName || identifier,
+        });
+        setTwoFaMethod(methods.includes('totp') ? 'totp' : 'email');
+        setTwoFaCode('');
+        setEmailOtpNotice(null);
+        return;
+      }
       if (data.user) {
         onServerAuthSuccess(data.user as AuthenticatedServerUser);
       }
     } catch {
       setError('Unable to reach the authentication server.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSendEmailOtp = async () => {
+    if (!pending2fa) return;
+    setError(null);
+    setSendingOtp(true);
+    try {
+      const resp = await fetch('/api/2fa/email/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ challengeToken: pending2fa.challengeToken }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setError(data.error || 'Could not send email verification code.');
+        return;
+      }
+      setEmailOtpNotice(
+        data.sandboxCode
+          ? `Verification code sent to ${data.maskedEmail} (Preview OTP: ${data.sandboxCode}).`
+          : `6-digit verification code sent to ${data.maskedEmail}.`
+      );
+    } catch {
+      setError('Unable to reach verification service.');
+    } finally {
+      setSendingOtp(false);
+    }
+  };
+
+  const handleVerify2faSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pending2fa) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const resp = await fetch('/api/auth/verify-2fa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          challengeToken: pending2fa.challengeToken,
+          method: twoFaMethod,
+          code: twoFaCode,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setError(data.error || 'Invalid verification code.');
+        return;
+      }
+      if (data.user) {
+        setPending2fa(null);
+        onServerAuthSuccess(data.user as AuthenticatedServerUser);
+      }
+    } catch {
+      setError('Unable to complete two-factor verification.');
     } finally {
       setBusy(false);
     }
@@ -141,7 +466,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <img
             src="/steam4kids-logo.png"
             alt="STEAM4Kids"
-            className="h-10 w-auto rounded-md bg-black px-2 py-1 object-contain"
+            className="h-12 w-auto object-contain drop-shadow-sm"
           />
           <span className="text-xs font-medium text-slate-200">
             {effectiveConfig.organizationTagline}
@@ -178,7 +503,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <img
             src="/steam4kids-logo.png"
             alt="STEAM4Kids"
-            className="h-9 w-auto lg:hidden rounded bg-black px-1.5 py-0.5 object-contain border border-slate-800"
+            className="h-10 w-auto lg:hidden object-contain"
           />
           <div className="hidden lg:block text-sm font-semibold text-slate-900 dark:text-slate-100">
             {effectiveConfig.brandName}
@@ -223,6 +548,105 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </div>
             )}
 
+            {pending2fa ? (
+              <form
+                onSubmit={handleVerify2faSubmit}
+                className="mt-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-4"
+              >
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
+                  <ShieldCheck className="w-4 h-4 text-[#3B5BDB]" aria-hidden="true" />
+                  Two-Factor Verification · {pending2fa.displayName}
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Enter the 6-digit verification code from your authenticator app or email ({pending2fa.maskedEmail}).
+                </p>
+
+                <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 p-1">
+                  <button
+                    type="button"
+                    disabled={!pending2fa.methods.includes('totp')}
+                    onClick={() => setTwoFaMethod('totp')}
+                    className={`inline-flex items-center justify-center gap-1.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer disabled:opacity-40 ${
+                      twoFaMethod === 'totp'
+                        ? 'bg-white dark:bg-[#131C31] text-slate-900 dark:text-white'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
+                    Authenticator App
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!pending2fa.methods.includes('email')}
+                    onClick={() => setTwoFaMethod('email')}
+                    className={`inline-flex items-center justify-center gap-1.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer disabled:opacity-40 ${
+                      twoFaMethod === 'email'
+                        ? 'bg-white dark:bg-[#131C31] text-slate-900 dark:text-white'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                    Email OTP
+                  </button>
+                </div>
+
+                {twoFaMethod === 'email' && (
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleSendEmailOtp()}
+                      disabled={sendingOtp}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      {sendingOtp ? 'Sending code…' : `Send 6-digit code to ${pending2fa.maskedEmail}`}
+                    </button>
+                    {emailOtpNotice && (
+                      <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                        {emailOtpNotice}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <label htmlFor="otp-code" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    6-digit verification code
+                  </label>
+                  <input
+                    id="otp-code"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    value={twoFaCode}
+                    onChange={(e) => setTwoFaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="123456"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-center font-mono text-lg tracking-widest text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPending2fa(null);
+                      setError(null);
+                    }}
+                    className="px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy || twoFaCode.length < 6}
+                    className="flex-1 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white py-2 text-sm font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    {busy ? 'Verifying…' : 'Verify & sign in'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <>
             <button
               type="button"
               onClick={() => void handleGoogleSignIn()}
@@ -456,6 +880,289 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </>
             )}
 
+            {/* Institutional / School Signup & Paid Features Checkout */}
+            {pricing.allowSchoolSelfSignup && onSchoolRegistered && (
+              <div className="mt-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSchoolSignup((v) => !v);
+                    setError(null);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-[#3B5BDB]/30 bg-blue-50/70 dark:bg-blue-950/30 hover:bg-blue-100/70 dark:hover:bg-blue-950/50 text-[#3B5BDB] dark:text-[#7493FF] px-4 py-2.5 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Building2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  {showSchoolSignup ? 'Hide school registration' : 'Register Your School or Institution'}
+                </button>
+
+                {showSchoolSignup && (
+                  <form
+                    onSubmit={handleSchoolSignupSubmit}
+                    className="mt-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-4 space-y-3.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                        School / Institution Onboarding
+                      </span>
+                      <span className="text-[11px] font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                        {pricing.enabled ? `${formatZar(schoolQuote.total)} / ${schCycle}` : 'Free Plan'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <input
+                        required
+                        value={schName}
+                        onChange={(e) => setSchName(e.target.value)}
+                        placeholder="School / Institution name"
+                        aria-label="School name"
+                        className="col-span-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      />
+                      <select
+                        aria-label="School type"
+                        value={schType}
+                        onChange={(e) =>
+                          setSchType(e.target.value as SchoolOrganization['schoolType'])
+                        }
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      >
+                        <option value="Combined Academy">Combined Academy</option>
+                        <option value="Primary School">Primary School</option>
+                        <option value="High School">High School</option>
+                        <option value="TVET / College">TVET / College</option>
+                        <option value="STEM Center">STEM Center</option>
+                      </select>
+                      <select
+                        aria-label="School region"
+                        value={schRegion}
+                        onChange={(e) =>
+                          setSchRegion(e.target.value as Exclude<RegionName, 'All Regions'>)
+                        }
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      >
+                        {REGIONS.map((r) => (
+                          <option key={r} value={r}>
+                            {r}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        required
+                        value={schCity}
+                        onChange={(e) => setSchCity(e.target.value)}
+                        placeholder="City (e.g. Pretoria)"
+                        aria-label="School city"
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      />
+                      <input
+                        value={schPhone}
+                        onChange={(e) => setSchPhone(e.target.value)}
+                        placeholder="Campus phone"
+                        aria-label="School phone"
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <input
+                        required
+                        value={schOwnerName}
+                        onChange={(e) => setSchOwnerName(e.target.value)}
+                        placeholder="Admin full name"
+                        aria-label="School administrator full name"
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      />
+                      <input
+                        required
+                        value={schUsername}
+                        onChange={(e) => setSchUsername(e.target.value)}
+                        placeholder="Admin username"
+                        aria-label="School administrator username"
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      />
+                      <input
+                        required
+                        type="email"
+                        value={schEmail}
+                        onChange={(e) => setSchEmail(e.target.value)}
+                        placeholder="admin@school.org"
+                        aria-label="School administrator email"
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      />
+                      <input
+                        required
+                        type="password"
+                        minLength={8}
+                        value={schPassword}
+                        onChange={(e) => setSchPassword(e.target.value)}
+                        placeholder="Password (8+ chars)"
+                        aria-label="School administrator password"
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+
+                    {/* Home Page vs Existing Website */}
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                      <span className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                        School Website Setup
+                      </span>
+                      <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 p-1">
+                        <button
+                          type="button"
+                          onClick={() => setSchWebsiteMode('built_in_homepage')}
+                          className={`py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                            schWebsiteMode === 'built_in_homepage'
+                              ? 'bg-white dark:bg-[#131C31] text-slate-900 dark:text-white'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          Build Home Page
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSchWebsiteMode('external_link')}
+                          className={`py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                            schWebsiteMode === 'external_link'
+                              ? 'bg-white dark:bg-[#131C31] text-slate-900 dark:text-white'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          Link Existing Website
+                        </button>
+                      </div>
+                      {schWebsiteMode === 'external_link' ? (
+                        <input
+                          type="url"
+                          required
+                          value={schExternalUrl}
+                          onChange={(e) => setSchExternalUrl(e.target.value)}
+                          placeholder="https://yourschool.org"
+                          aria-label="Existing school website URL"
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                        />
+                      ) : (
+                        <input
+                          value={schHeadline}
+                          onChange={(e) => setSchHeadline(e.target.value)}
+                          placeholder="School Home Page headline (optional)"
+                          aria-label="School Home Page headline"
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                        />
+                      )}
+                    </div>
+
+                    {/* Billing & Paid Feature Addons */}
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                      <div className="grid grid-cols-2 gap-2 items-center">
+                        <div className="flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setSchCycle('monthly')}
+                            className={`flex-1 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                              schCycle === 'monthly'
+                                ? 'bg-white dark:bg-[#131C31] text-slate-900 dark:text-white'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            Monthly
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSchCycle('annual')}
+                            className={`flex-1 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                              schCycle === 'annual'
+                                ? 'bg-white dark:bg-[#131C31] text-slate-900 dark:text-white'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            Annual
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-end gap-2">
+                          <label htmlFor="sch-extra-br" className="text-[11px] text-slate-600 dark:text-slate-300">
+                            Extra branches:
+                          </label>
+                          <input
+                            id="sch-extra-br"
+                            type="number"
+                            min={0}
+                            max={20}
+                            value={schExtraBranches}
+                            onChange={(e) =>
+                              setSchExtraBranches(Math.max(0, Math.min(20, Number(e.target.value) || 0)))
+                            }
+                            className="w-14 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-mono text-slate-900 dark:text-slate-100"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                        {enabledAddons.map((addon) => {
+                          const price =
+                            schCycle === 'annual'
+                              ? Number(addon.priceAnnualZar ?? 0)
+                              : Number(addon.priceMonthlyZar ?? 0);
+                          const checked = schSelectedAddons.includes(addon.id) || (pricing.enabled && price <= 0);
+                          return (
+                            <label
+                              key={addon.id}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-[11px] cursor-pointer"
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={pricing.enabled && price <= 0}
+                                  onChange={(e) =>
+                                    setSchSelectedAddons((prev) =>
+                                      e.target.checked
+                                        ? [...prev, addon.id]
+                                        : prev.filter((id) => id !== addon.id)
+                                    )
+                                  }
+                                  className="w-3.5 h-3.5 accent-[#3B5BDB]"
+                                />
+                                <span className="truncate font-medium text-slate-800 dark:text-slate-200">
+                                  {addon.name}
+                                </span>
+                              </span>
+                              <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+                                {!pricing.enabled || price <= 0 ? 'Included' : formatZar(price)}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+
+                      {pricing.enabled && (
+                        <div className="rounded-lg bg-slate-50 dark:bg-slate-900 px-3 py-2 text-[11px] flex items-center justify-between text-slate-700 dark:text-slate-300">
+                          <span>
+                            Base {formatZar(schoolQuote.base)} + Branches {formatZar(schoolQuote.branches)} + Addons {formatZar(schoolQuote.addons)}
+                          </span>
+                          <strong className="font-mono text-xs text-slate-900 dark:text-white">
+                            {formatZar(schoolQuote.total)}
+                          </strong>
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={schBusy}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-4 py-2.5 text-xs font-semibold disabled:opacity-60 cursor-pointer"
+                    >
+                      <CreditCard className="w-3.5 h-3.5" aria-hidden="true" />
+                      {schBusy
+                        ? 'Creating school workspace…'
+                        : pricing.enabled
+                        ? `Pay ${formatZar(schoolQuote.total)} & Launch School`
+                        : 'Create School Account & Launch'}
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
+
             {/* Admin-toggleable Quick Role Preview */}
             {lp.showDemoPreview && (
               <>
@@ -499,6 +1206,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <p className="mt-6 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 text-center">
                 {lp.footerSupportText}
               </p>
+            )}
+              </>
             )}
           </div>
         </div>
