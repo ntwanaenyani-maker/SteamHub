@@ -23,9 +23,8 @@ import type {
   SchoolOrganization,
   UserRecord,
 } from '../types/steamhub';
-import { REGIONS } from '../data/seedData';
 import { HOME_THEME_EDITORIAL_IMAGE, HOME_THEME_MIDNIGHT_IMAGE } from '../data/defaultSiteConfig';
-import { formatZar, isSafeActionTarget, isSuperAdmin } from '../utils/rbac';
+import { formatZar, getAllAvailableRegions, getBranchRegions, getSchoolActiveTier, isSafeActionTarget, isSuperAdmin } from '../utils/rbac';
 
 interface SchoolPortalViewProps {
   schools: SchoolOrganization[];
@@ -41,6 +40,8 @@ interface SchoolPortalViewProps {
     addAddonIds: string[];
     addExtraBranches: number;
     billingCycle?: 'monthly' | 'annual';
+    pricingTierId?: string;
+    allowMultiBranchAdminOverride?: boolean;
   }) => Promise<void> | void;
   onUpdateWebsite: (payload: {
     schoolId: string;
@@ -53,6 +54,7 @@ interface SchoolPortalViewProps {
     name: string;
     code: string;
     region: Exclude<RegionName, 'All Regions'>;
+    regions?: string[];
     city: string;
     principalName: string;
     phone: string;
@@ -164,7 +166,9 @@ export const SchoolPortalView: React.FC<SchoolPortalViewProps> = ({
   const schoolBranches = branches.filter(
     (b) => b.schoolId === selectedSchool.id || selectedSchool.branchIds.includes(b.id)
   );
-  const maxBranchSlots = pricing.includedBranches + selectedSchool.extraBranchesPurchased;
+  const availableRegions = getAllAvailableRegions(siteConfig, branches);
+  const activeTier = getSchoolActiveTier(siteConfig, selectedSchool);
+  const maxBranchSlots = (activeTier?.includedBranches ?? pricing.includedBranches) + selectedSchool.extraBranchesPurchased;
   const canAddBranchSlot =
     superAdminMode || !pricing.enabled || schoolBranches.length < maxBranchSlots;
 
@@ -424,12 +428,12 @@ export const SchoolPortalView: React.FC<SchoolPortalViewProps> = ({
       {/* Selected School KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Plan status</div>
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Plan &amp; Tier</div>
           <div className="mt-2 text-lg font-bold capitalize text-emerald-600 dark:text-emerald-400">
-            {selectedSchool.subscriptionStatus.replace('_', ' ')} ({selectedSchool.billingCycle})
+            {activeTier?.name || selectedSchool.subscriptionStatus.replace('_', ' ')} ({selectedSchool.billingCycle})
           </div>
           <div className="mt-1 text-xs font-mono text-slate-500 dark:text-slate-400">
-            Ref {selectedSchool.lastPaymentRef || 'Included'}
+            Multi-branch admin: {activeTier?.allowMultiBranchAdmin || selectedSchool.allowMultiBranchAdminOverride ? 'Enabled' : 'Upgrade tier'}
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5">
@@ -585,6 +589,80 @@ export const SchoolPortalView: React.FC<SchoolPortalViewProps> = ({
                 </button>
               </div>
             </div>
+
+            {(pricing.tiers?.length || 0) > 0 && (
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    Switch Institution Pricing Tier (Multi-Branch &amp; Multi-Region Rights)
+                  </h3>
+                  {superAdminMode && (
+                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedSchool.allowMultiBranchAdminOverride)}
+                        onChange={(e) =>
+                          void onUpgradeSchool({
+                            schoolId: selectedSchool.id,
+                            addAddonIds: [],
+                            addExtraBranches: 0,
+                            allowMultiBranchAdminOverride: e.target.checked,
+                          })
+                        }
+                        className="w-3.5 h-3.5 accent-[#3B5BDB]"
+                      />
+                      Super Admin override: Allow Multi-Branch for this school
+                    </label>
+                  )}
+                </div>
+                <div className="grid sm:grid-cols-3 gap-3">
+                  {pricing.tiers!.map((tier) => {
+                    const isCurrentTier = activeTier?.id === tier.id;
+                    const tierPrice = isAnnual ? tier.annualPriceZar : tier.monthlyPriceZar;
+                    return (
+                      <div
+                        key={tier.id}
+                        className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2 ${
+                          isCurrentTier
+                            ? 'border-[#3B5BDB] bg-blue-50/40 dark:bg-blue-950/20'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#0F172A]'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                              {tier.name}
+                            </span>
+                            <span className="font-mono text-xs font-semibold text-[#3B5BDB] dark:text-[#7493FF]">
+                              {formatZar(tierPrice)}/{isAnnual ? 'yr' : 'mo'}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                            {tier.includedBranches} branches · up to {tier.maxRegionsPerBranch} region(s)/branch ·{' '}
+                            {tier.allowMultiBranchAdmin ? 'Multi-Branch Admin included' : 'Single-Branch Admin'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isCurrentTier}
+                          onClick={() =>
+                            void onUpgradeSchool({
+                              schoolId: selectedSchool.id,
+                              addAddonIds: tier.includedAddonIds,
+                              addExtraBranches: 0,
+                              pricingTierId: tier.id,
+                            })
+                          }
+                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131C31] py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 disabled:opacity-50 cursor-pointer"
+                        >
+                          {isCurrentTier ? 'Active Tier' : 'Switch to Tier'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -777,7 +855,7 @@ export const SchoolPortalView: React.FC<SchoolPortalViewProps> = ({
                       {br.name}
                     </div>
                     <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                      {br.code} · {br.city}, {br.region}
+                      {br.code} · {br.city} · {getBranchRegions(br).join(', ')}
                     </div>
                   </div>
                 </div>
@@ -830,7 +908,7 @@ export const SchoolPortalView: React.FC<SchoolPortalViewProps> = ({
               </div>
               <div>
                 <label htmlFor="sp-br-region" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Region
+                  Primary region
                 </label>
                 <select
                   id="sp-br-region"
@@ -838,7 +916,7 @@ export const SchoolPortalView: React.FC<SchoolPortalViewProps> = ({
                   onChange={(e) => setBrRegion(e.target.value as Exclude<RegionName, 'All Regions'>)}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
                 >
-                  {REGIONS.map((r) => (
+                  {availableRegions.map((r) => (
                     <option key={r} value={r}>{r}</option>
                   ))}
                 </select>

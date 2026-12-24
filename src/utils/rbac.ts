@@ -1,4 +1,4 @@
-import type { AddonConfig, NavSection, RoleKey, SchoolOrganization, UserRecord } from '../types/steamhub';
+import type { AddonConfig, BranchRecord, CustomRoleDefinition, NavSection, PlatformSettings, PricingTierConfig, RoleKey, SchoolOrganization, UserRecord } from '../types/steamhub';
 
 export const ROLE_LABELS: Record<RoleKey, string> = {
   super_admin: 'Super Administrator',
@@ -108,6 +108,7 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
     'mobile_app',
     'pages',
     'forms',
+    'custom_module',
     'groups',
     'users',
     'meetings',
@@ -147,6 +148,7 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
     'mobile_app',
     'pages',
     'forms',
+    'custom_module',
     'groups',
     'users',
     'meetings',
@@ -169,6 +171,7 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
     'behaviour',
     'pages',
     'forms',
+    'custom_module',
     'groups',
     'users',
     'meetings',
@@ -190,6 +193,7 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
     'tutor_marketplace',
     'pages',
     'forms',
+    'custom_module',
     'groups',
     'meetings',
     'messages',
@@ -212,6 +216,7 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
     'tutor_marketplace',
     'pages',
     'forms',
+    'custom_module',
     'groups',
     'leaderboard',
     'messages',
@@ -230,6 +235,7 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
     'tutor_marketplace',
     'pages',
     'forms',
+    'custom_module',
     'meetings',
     'messages',
     'billing',
@@ -240,6 +246,7 @@ export const ROLE_NAVIGATION: Record<RoleKey, NavSection[]> = {
     'home',
     'overview',
     'pages',
+    'custom_module',
     'billing',
     'messages',
     'notifications',
@@ -300,6 +307,7 @@ export const ALL_ASSIGNABLE_SECTIONS: NavSection[] = [
   'behaviour',
   'pages',
   'forms',
+  'custom_module',
   'groups',
   'leaderboard',
   'meetings',
@@ -342,6 +350,66 @@ export function isAddonAccessibleForSchool(
   return price <= 0;
 }
 
+export function getSchoolActiveTier(
+  siteConfig?: Pick<PlatformSettings, 'pricing'> | null,
+  school?: SchoolOrganization | null
+): PricingTierConfig | null {
+  const tiers = siteConfig?.pricing?.tiers || [];
+  if (tiers.length === 0) return null;
+  if (school?.pricingTierId) {
+    const exact = tiers.find((t) => t.id === school.pricingTierId);
+    if (exact) return exact;
+  }
+  if (school && (school.paidAddonIds.includes('addon-multi-branch') || school.extraBranchesPurchased > 0)) {
+    const growth = tiers.find((t) => t.allowMultiBranchAdmin);
+    if (growth) return growth;
+  }
+  return tiers[0] || null;
+}
+
+export function canAdminManageMultiBranch(
+  effectiveRole: RoleKey,
+  siteConfig?: Pick<PlatformSettings, 'addons' | 'pricing'> | null,
+  school?: SchoolOrganization | null
+): boolean {
+  if (effectiveRole === 'super_admin') return true;
+  if (effectiveRole !== 'admin') return false;
+  const addons = siteConfig?.addons;
+  if (!isAddonEnabled(addons, 'addon-multi-branch')) return false;
+  const pricing = siteConfig?.pricing;
+  const accessMode = pricing?.multiBranchAdminAccess || 'tier_or_paid';
+  if (accessMode === 'super_admin_only') return false;
+  if (accessMode === 'all_admins') return true;
+  // tier_or_paid:
+  if (!pricing?.enabled) return true;
+  if (school?.allowMultiBranchAdminOverride) return true;
+  if (school?.paidAddonIds.includes('addon-multi-branch')) return true;
+  if ((school?.extraBranchesPurchased || 0) > 0) return true;
+  const tier = getSchoolActiveTier(siteConfig, school);
+  if (tier?.allowMultiBranchAdmin) return true;
+  if (pricing?.multiBranchMinTierId && school?.pricingTierId === pricing.multiBranchMinTierId) {
+    return true;
+  }
+  return false;
+}
+
+export function getBranchRegions(branch: Pick<BranchRecord, 'region' | 'regions'>): string[] {
+  const list = Array.isArray(branch.regions) && branch.regions.length > 0 ? branch.regions : [branch.region];
+  return Array.from(new Set(list.map((r) => String(r).trim()).filter(Boolean)));
+}
+
+export function getAllAvailableRegions(
+  siteConfig?: Pick<PlatformSettings, 'customRegions'> | null,
+  branches?: Pick<BranchRecord, 'region' | 'regions'>[]
+): string[] {
+  const base = ['Gauteng North', 'Limpopo', 'Western Cape', 'KwaZulu-Natal'];
+  const configured = siteConfig?.customRegions || [];
+  const fromBranches = (branches || []).flatMap((b) => getBranchRegions(b));
+  return Array.from(
+    new Set([...base, ...configured, ...fromBranches].map((r) => String(r).trim()).filter((r) => r && r !== 'All Regions'))
+  );
+}
+
 export function isSectionEnabledByAddons(
   addons: AddonConfig[] | undefined,
   sec: NavSection,
@@ -364,11 +432,27 @@ export function getEffectiveSections(
   user: UserRecord | null,
   addons?: AddonConfig[],
   activeSchool?: SchoolOrganization | null,
-  pricingEnabled?: boolean
+  pricingEnabled?: boolean,
+  customRoles?: CustomRoleDefinition[],
+  previewCustomRoleId?: string | null
 ): NavSection[] {
   const roleAllowed = ROLE_NAVIGATION[effectiveRole] || ['home', 'overview', 'profile'];
   const isPreviewingOtherRole = user ? user.role !== effectiveRole : false;
   const tenantSchool = effectiveRole === 'super_admin' ? null : activeSchool;
+
+  const activeCustomRole = customRoles?.find((r) =>
+    previewCustomRoleId ? r.id === previewCustomRoleId : !isPreviewingOtherRole && user?.customRoleId === r.id
+  );
+
+  if (activeCustomRole && (previewCustomRoleId || (user && user.role !== 'super_admin'))) {
+    const allowedByCustom = activeCustomRole.allowedSections.filter(
+      (sec) =>
+        (activeCustomRole.baseRole === 'admin' ||
+          !['settings', 'audit', 'branches', 'school_portal'].includes(sec)) &&
+        isSectionEnabledByAddons(addons, sec, tenantSchool, pricingEnabled)
+    );
+    return allowedByCustom.length > 0 ? allowedByCustom : ['home', 'overview', 'profile'];
+  }
 
   const filteredByAddon = roleAllowed.filter((sec) =>
     isSectionEnabledByAddons(addons, sec, tenantSchool, pricingEnabled)
@@ -398,9 +482,19 @@ export function canUserAccessSection(
   user: UserRecord | null,
   addons?: AddonConfig[],
   activeSchool?: SchoolOrganization | null,
-  pricingEnabled?: boolean
+  pricingEnabled?: boolean,
+  customRoles?: CustomRoleDefinition[],
+  previewCustomRoleId?: string | null
 ): boolean {
-  return getEffectiveSections(effectiveRole, user, addons, activeSchool, pricingEnabled).includes(section);
+  return getEffectiveSections(
+    effectiveRole,
+    user,
+    addons,
+    activeSchool,
+    pricingEnabled,
+    customRoles,
+    previewCustomRoleId
+  ).includes(section);
 }
 
 export function canManageUsers(role: RoleKey): boolean {
@@ -423,6 +517,63 @@ export function isAdminRole(role: RoleKey): boolean {
   return role === 'super_admin' || role === 'admin';
 }
 
+export function canAddOrManageLearners(role: RoleKey): boolean {
+  return isAdminRole(role);
+}
+
+export function canAllocateLearners(role: RoleKey): boolean {
+  return isAdminRole(role);
+}
+
+export function canAllocateCoursesOrModules(role: RoleKey): boolean {
+  return isAdminRole(role);
+}
+
+export function getLinkedLearnerIds(user: UserRecord | null | undefined): string[] {
+  return Array.isArray(user?.linkedLearnerIds) ? user.linkedLearnerIds : [];
+}
+
+export function isLearnerLinkedToActor(
+  actorRole: RoleKey,
+  actorUser: UserRecord | null | undefined,
+  learnerId: string
+): boolean {
+  if (!learnerId) return false;
+  if (isAdminRole(actorRole)) return true;
+  if (actorRole === 'teacher' || actorRole === 'parent') {
+    return getLinkedLearnerIds(actorUser).includes(learnerId);
+  }
+  if (actorRole === 'learner') {
+    return actorUser?.id === learnerId;
+  }
+  return true;
+}
+
+export function isCourseAssignedToTeacher(
+  actorRole: RoleKey,
+  actorUser: UserRecord | null | undefined,
+  courseNameOrTitle: string,
+  category?: string,
+  instructorName?: string
+): boolean {
+  if (actorRole !== 'teacher') return true;
+  if (!actorUser) return false;
+  if (instructorName && instructorName === actorUser.displayName) return true;
+  const assigned = actorUser.courseIds || [];
+  if (assigned.length === 0) return false;
+  const targetLower = courseNameOrTitle.trim().toLowerCase();
+  const catLower = (category || '').trim().toLowerCase();
+  return assigned.some((cid) => {
+    const cLower = cid.trim().toLowerCase();
+    if (!cLower) return false;
+    return (
+      cLower === targetLower ||
+      targetLower.includes(cLower) ||
+      (catLower.length > 0 && (cLower.includes(catLower) || catLower.includes(cLower)))
+    );
+  });
+}
+
 export const REGION_TO_BRANCH_ID: Record<string, string> = {
   'Gauteng North': 'br-gn',
   Limpopo: 'br-lp',
@@ -438,10 +589,11 @@ export function resolveScopedBranchId(
   effectiveRole: RoleKey,
   user: UserRecord | null,
   selectedBranchId: string,
-  multiBranchEnabled: boolean
+  multiBranchEnabled: boolean,
+  canAdminSwitchBranches = false
 ): string {
   if (!multiBranchEnabled) return 'all';
-  if (effectiveRole === 'super_admin') {
+  if (effectiveRole === 'super_admin' || (effectiveRole === 'admin' && canAdminSwitchBranches)) {
     return selectedBranchId || 'all';
   }
   return user ? resolveUserBranchId(user) : 'br-gn';

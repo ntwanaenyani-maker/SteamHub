@@ -9,6 +9,7 @@ export interface TiDbPgUserRecord {
   uid: string;
   username: string;
   displayName: string;
+  nickname?: string;
   email: string;
   passwordHash: string;
   role: RoleKey;
@@ -144,6 +145,7 @@ export function mapUserRow(row: Record<string, unknown>): TiDbPgUserRecord {
     uid: String(row.uid),
     username: String(row.username).toLowerCase(),
     displayName: String(row.display_name),
+    ...(typeof row.nickname === 'string' && row.nickname ? { nickname: row.nickname } : {}),
     email: String(row.email).toLowerCase(),
     passwordHash: String(row.password_hash),
     role: VALID_ROLES.has(roleCandidate) ? roleCandidate : 'learner',
@@ -190,6 +192,7 @@ export async function initTiDbPg(
         uid TEXT PRIMARY KEY,
         username TEXT UNIQUE NOT NULL,
         display_name TEXT NOT NULL,
+        nickname TEXT,
         email TEXT UNIQUE NOT NULL,
         password_hash TEXT NOT NULL,
         role TEXT NOT NULL,
@@ -198,6 +201,7 @@ export async function initTiDbPg(
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `);
+    await nextPool.query(`ALTER TABLE steamhub_users ADD COLUMN IF NOT EXISTS nickname TEXT`).catch(() => undefined);
 
     await nextPool.query(`
       CREATE TABLE IF NOT EXISTS steamhub_revoked_users (
@@ -283,7 +287,7 @@ export async function pgFindUserByIdentifier(identifier: string): Promise<TiDbPg
   if (!pool || !ready) return null;
   const norm = identifier.trim().toLowerCase();
   const result = await pool.query(
-    `SELECT uid, username, display_name, email, password_hash, role, region, status, created_at
+    `SELECT uid, username, display_name, nickname, email, password_hash, role, region, status, created_at
      FROM steamhub_users
      WHERE LOWER(username) = $1 OR LOWER(email) = $1
      LIMIT 1`,
@@ -296,7 +300,7 @@ export async function pgFindUserByIdentifier(identifier: string): Promise<TiDbPg
 export async function pgListUsers(): Promise<TiDbPgUserRecord[]> {
   if (!pool || !ready) return [];
   const result = await pool.query(
-    `SELECT uid, username, display_name, email, password_hash, role, region, status, created_at
+    `SELECT uid, username, display_name, nickname, email, password_hash, role, region, status, created_at
      FROM steamhub_users
      ORDER BY created_at ASC`
   );
@@ -306,13 +310,14 @@ export async function pgListUsers(): Promise<TiDbPgUserRecord[]> {
 export async function pgInsertUser(user: TiDbPgUserRecord): Promise<TiDbPgUserRecord> {
   if (!pool || !ready) throw new Error('TiDB PostgreSQL pool not initialized.');
   const result = await pool.query(
-    `INSERT INTO steamhub_users (uid, username, display_name, email, password_hash, role, region, status, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-     RETURNING uid, username, display_name, email, password_hash, role, region, status, created_at`,
+    `INSERT INTO steamhub_users (uid, username, display_name, nickname, email, password_hash, role, region, status, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     RETURNING uid, username, display_name, nickname, email, password_hash, role, region, status, created_at`,
     [
       user.uid,
       user.username.toLowerCase(),
       user.displayName,
+      user.nickname ?? null,
       user.email.toLowerCase(),
       user.passwordHash,
       user.role,
@@ -321,6 +326,34 @@ export async function pgInsertUser(user: TiDbPgUserRecord): Promise<TiDbPgUserRe
       user.createdAt,
     ]
   );
+  return mapUserRow(result.rows[0] as Record<string, unknown>);
+}
+
+export async function pgUpdateUserPassword(uid: string, passwordHash: string): Promise<boolean> {
+  if (!pool || !ready) return false;
+  const result = await pool.query(
+    `UPDATE steamhub_users
+     SET password_hash = $2
+     WHERE uid = $1`,
+    [uid, passwordHash]
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
+export async function pgUpdateUserProfile(
+  uid: string,
+  updates: { nickname?: string | null; region?: TiDbPgRegion }
+): Promise<TiDbPgUserRecord | null> {
+  if (!pool || !ready) return null;
+  const result = await pool.query(
+    `UPDATE steamhub_users
+     SET nickname = COALESCE($2, nickname),
+         region = COALESCE($3, region)
+     WHERE uid = $1
+     RETURNING uid, username, display_name, nickname, email, password_hash, role, region, status, created_at`,
+    [uid, updates.nickname ?? null, updates.region ?? null]
+  );
+  if (!result.rows[0]) return null;
   return mapUserRow(result.rows[0] as Record<string, unknown>);
 }
 
@@ -333,7 +366,7 @@ export async function pgUpdateUserStatus(
     `UPDATE steamhub_users
      SET status = $2
      WHERE uid = $1
-     RETURNING uid, username, display_name, email, password_hash, role, region, status, created_at`,
+     RETURNING uid, username, display_name, nickname, email, password_hash, role, region, status, created_at`,
     [uid, status]
   );
   if (!result.rows[0]) return null;

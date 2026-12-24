@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, CheckCircle2, Clock, Printer, QrCode, ScanLine, StopCircle } from 'lucide-react';
 import type { BranchRecord, QrAttendanceRecord, RoleKey, UserRecord } from '../types/steamhub';
-import { isAdminRole, resolveUserBranchId } from '../utils/rbac';
+import { isAdminRole, isLearnerLinkedToActor, resolveUserBranchId } from '../utils/rbac';
 import { Barcode128Svg, QrMatrixSvg } from './QrBarcodeSvg';
 
 interface QrAttendanceViewProps {
@@ -45,18 +45,30 @@ export const QrAttendanceView: React.FC<QrAttendanceViewProps> = ({
   const visibleUsers = useMemo(() => {
     return users.filter((u) => {
       if (effectiveRole === 'learner') return u.id === activeUser.id;
+      if (effectiveRole === 'teacher' || effectiveRole === 'parent') {
+        return (
+          u.id === activeUser.id ||
+          (u.role === 'learner' && isLearnerLinkedToActor(effectiveRole, activeUser, u.id))
+        );
+      }
       if (scopedBranchId !== 'all' && resolveUserBranchId(u) !== scopedBranchId) return false;
       return true;
     });
-  }, [users, effectiveRole, activeUser.id, scopedBranchId]);
+  }, [users, effectiveRole, activeUser, scopedBranchId]);
 
   const visibleLogs = useMemo(() => {
     return logs.filter((l) => {
       if (effectiveRole === 'learner') return l.userId === activeUser.id;
+      if (effectiveRole === 'teacher' || effectiveRole === 'parent') {
+        return (
+          l.userId === activeUser.id ||
+          isLearnerLinkedToActor(effectiveRole, activeUser, l.userId)
+        );
+      }
       if (scopedBranchId !== 'all' && l.branchId !== scopedBranchId) return false;
       return true;
     });
-  }, [logs, effectiveRole, activeUser.id, scopedBranchId]);
+  }, [logs, effectiveRole, activeUser, scopedBranchId]);
 
   const stopCamera = () => {
     if (pollTimerRef.current) {
@@ -78,6 +90,14 @@ export const QrAttendanceView: React.FC<QrAttendanceViewProps> = ({
     const matched = users.find((u) => `SH-${u.id.toUpperCase()}` === clean || u.username.toUpperCase() === clean);
     if (!matched) {
       setScanStatus(`No student or staff card found for "${clean}".`);
+      return;
+    }
+    if (
+      effectiveRole === 'teacher' &&
+      matched.id !== activeUser.id &&
+      (matched.role !== 'learner' || !isLearnerLinkedToActor(effectiveRole, activeUser, matched.id))
+    ) {
+      setScanStatus(`Access restricted: ${matched.displayName} is not linked to your teacher profile.`);
       return;
     }
     onScanAttendance({

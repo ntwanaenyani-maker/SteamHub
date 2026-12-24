@@ -3,12 +3,25 @@ import path from 'node:path';
 import type {
   AccentThemeKey,
   CustomFormConfig,
+  CustomModuleChecklistItem,
+  CustomModuleConfig,
+  CustomModuleEntry,
+  CustomModuleField,
+  CustomModuleKpi,
+  CustomNavLink,
   CustomPageBlock,
   CustomPageConfig,
+  CustomRoleDefinition,
+  CustomRuntimeSetting,
   FormFieldConfig,
   FormFieldType,
+  InfrastructureModuleConfig,
+  InfrastructureModuleKind,
+  InfrastructureSettings,
+  MultiBranchAdminAccessMode,
   NavSection,
   PlatformSettings,
+  PricingTierConfig,
   RoleKey,
 } from '../src/types/steamhub.ts';
 import { createDefaultSiteConfig } from '../src/data/defaultSiteConfig.ts';
@@ -45,6 +58,7 @@ const VALID_SECTIONS = new Set<NavSection>([
   'mobile_app',
   'pages',
   'forms',
+  'custom_module',
   'groups',
   'users',
   'meetings',
@@ -78,9 +92,20 @@ const VALID_FIELD_TYPES = new Set<FormFieldType>([
 ]);
 
 function isSafeImageSrc(url: string): boolean {
-  if (url.startsWith('/src/assets/') || url.startsWith('/')) return true;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (
+    trimmed.startsWith('/api/media/home/') ||
+    trimmed.startsWith('/src/assets/') ||
+    trimmed.startsWith('/assets/')
+  ) {
+    return !trimmed.includes('..') && !trimmed.includes('\\');
+  }
+  if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return trimmed.length <= 2_100_000;
+  }
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(trimmed);
     return parsed.protocol === 'https:';
   } catch {
     return false;
@@ -190,6 +215,421 @@ function sanitizeCustomPages(incoming: unknown, fallback: CustomPageConfig[]): C
   });
 }
 
+const BASE_ROLES = new Set<Exclude<RoleKey, 'super_admin'>>([
+  'admin',
+  'regional_manager',
+  'teacher',
+  'learner',
+  'parent',
+  'billing_officer',
+]);
+
+function sanitizeCustomRoles(incoming: unknown): CustomRoleDefinition[] {
+  if (!Array.isArray(incoming)) return [];
+  const seenIds = new Set<string>();
+  const out: CustomRoleDefinition[] = [];
+  for (let idx = 0; idx < incoming.length && out.length < 24; idx++) {
+    const raw = incoming[idx] as Partial<CustomRoleDefinition> | undefined;
+    if (!raw || typeof raw !== 'object') continue;
+    const rawId = String(raw.id || `role-custom-${idx + 1}`)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 48);
+    if (!rawId || seenIds.has(rawId)) continue;
+    seenIds.add(rawId);
+
+    const name = String(raw.name || '').trim().slice(0, 64);
+    if (!name) continue;
+    const baseRole = BASE_ROLES.has(raw.baseRole as Exclude<RoleKey, 'super_admin'>)
+      ? (raw.baseRole as Exclude<RoleKey, 'super_admin'>)
+      : 'teacher';
+    const rawSections = Array.isArray(raw.allowedSections) ? raw.allowedSections : [];
+    const allowedSections = Array.from(
+      new Set(
+        rawSections.filter(
+          (sec): sec is NavSection =>
+            VALID_SECTIONS.has(sec as NavSection) &&
+            (baseRole === 'admin' || !['settings', 'audit', 'branches', 'school_portal'].includes(sec))
+        )
+      )
+    );
+    if (!allowedSections.includes('home')) allowedSections.unshift('home');
+    if (!allowedSections.includes('profile')) allowedSections.push('profile');
+
+    const permissions = Array.isArray(raw.permissions)
+      ? raw.permissions
+          .map((p) => String(p).trim().slice(0, 60))
+          .filter((p) => p && p !== '*')
+          .slice(0, 24)
+      : [];
+
+    const recommendationsApplied = Array.isArray(raw.recommendationsApplied)
+      ? raw.recommendationsApplied.map((r) => String(r).trim().slice(0, 80)).filter(Boolean).slice(0, 12)
+      : [];
+
+    out.push({
+      id: rawId,
+      name,
+      description: String(raw.description || '').trim().slice(0, 240),
+      baseRole,
+      allowedSections,
+      permissions,
+      canViewVideos: raw.canViewVideos !== false,
+      canUseAssistant: raw.canUseAssistant !== false,
+      canSaveOffline: raw.canSaveOffline !== false,
+      canEditProfile: raw.canEditProfile !== false,
+      requireTwoFactor: Boolean(raw.requireTwoFactor),
+      auditTagged: Boolean(raw.auditTagged),
+      recommendationsApplied,
+      createdAt: String(raw.createdAt || new Date().toISOString()).slice(0, 40),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+  return out;
+}
+
+const VALID_INFRA_KINDS = new Set<InfrastructureModuleKind>([
+  'cdn_cache',
+  'backup_snapshot',
+  'sso_bridge',
+  'domain_routing',
+  'webhook_retry',
+  'waf_rate_limit',
+  'audit_archiver',
+  'realtime_sync',
+  'custom',
+]);
+
+const VALID_CURRENCIES = new Set<InfrastructureSettings['currencyCode']>([
+  'ZAR',
+  'USD',
+  'EUR',
+  'GBP',
+]);
+
+const VALID_SETTING_CATS = new Set<CustomRuntimeSetting['category']>([
+  'Infrastructure',
+  'Compliance',
+  'Operations',
+  'Feature',
+]);
+
+const VALID_MODULE_CATS = new Set<CustomModuleConfig['category']>([
+  'Operations',
+  'Infrastructure',
+  'Learning',
+  'Security',
+  'Finance',
+  'Community',
+]);
+
+const VALID_MODULE_TYPES = new Set<CustomModuleConfig['moduleType']>([
+  'tracker',
+  'checklist',
+  'directory',
+  'metrics_hub',
+]);
+
+const VALID_MODULE_FIELD_TYPES = new Set<CustomModuleField['type']>([
+  'text',
+  'number',
+  'select',
+  'date',
+]);
+
+function clampInt(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function sanitizeInfrastructure(
+  incoming: Partial<InfrastructureSettings> | undefined,
+  fallback: InfrastructureSettings
+): InfrastructureSettings {
+  if (!incoming || typeof incoming !== 'object') return fallback;
+  const ff = incoming.featureFlags || fallback.featureFlags;
+
+  const customNavLinks: CustomNavLink[] = Array.isArray(incoming.customNavLinks)
+    ? incoming.customNavLinks
+        .slice(0, 12)
+        .map((lnk, idx) => {
+          const target = sanitizeActionTarget(lnk?.target);
+          const label = String(lnk?.label || '').trim().slice(0, 40);
+          if (!target || !label) return null;
+          return {
+            id:
+              String(lnk?.id || `nav-${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) ||
+              `nav-${idx + 1}`,
+            label,
+            target,
+            allowedRoles: sanitizeAllowedRoles(lnk?.allowedRoles),
+          };
+        })
+        .filter((x): x is CustomNavLink => x !== null)
+    : fallback.customNavLinks;
+
+  const customSettings: CustomRuntimeSetting[] = Array.isArray(incoming.customSettings)
+    ? incoming.customSettings
+        .slice(0, 30)
+        .map((st, idx) => {
+          const key = String(st?.key || '')
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9_]/g, '_')
+            .slice(0, 64);
+          const label = String(st?.label || '').trim().slice(0, 80);
+          if (!key || !label) return null;
+          return {
+            id:
+              String(st?.id || `cfg-${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) ||
+              `cfg-${idx + 1}`,
+            key,
+            label,
+            value: String(st?.value ?? '').trim().slice(0, 240),
+            category: VALID_SETTING_CATS.has(st?.category as CustomRuntimeSetting['category'])
+              ? (st!.category as CustomRuntimeSetting['category'])
+              : 'Infrastructure',
+          };
+        })
+        .filter((x): x is CustomRuntimeSetting => x !== null)
+    : fallback.customSettings;
+
+  const infrastructureModules: InfrastructureModuleConfig[] = Array.isArray(
+    incoming.infrastructureModules
+  )
+    ? (() => {
+        const sanitized = incoming.infrastructureModules
+          .slice(0, 24)
+          .map((m, idx): InfrastructureModuleConfig | null => {
+            const name = String(m?.name || '').trim().slice(0, 80);
+            if (!name) return null;
+            return {
+              id:
+                String(m?.id || `infra-${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) ||
+                `infra-${idx + 1}`,
+              name,
+              description: String(m?.description || '').trim().slice(0, 240),
+              kind: VALID_INFRA_KINDS.has(m?.kind as InfrastructureModuleKind)
+                ? (m!.kind as InfrastructureModuleKind)
+                : 'custom',
+              enabled: typeof m?.enabled === 'boolean' ? m.enabled : true,
+              builtin: Boolean(m?.builtin),
+              regionScope: String(m?.regionScope || 'All Regional Hubs').trim().slice(0, 60),
+              configNotes: m?.configNotes ? String(m.configNotes).trim().slice(0, 120) : undefined,
+            };
+          })
+          .filter((x): x is InfrastructureModuleConfig => x !== null);
+        const existingIds = new Set(sanitized.map((m) => m.id));
+        const missingBuiltins = fallback.infrastructureModules.filter((b) => !existingIds.has(b.id));
+        return [...sanitized, ...missingBuiltins];
+      })()
+    : fallback.infrastructureModules;
+
+  return {
+    environmentLabel:
+      String(incoming.environmentLabel || fallback.environmentLabel).trim().slice(0, 64) ||
+      fallback.environmentLabel,
+    defaultTimezone:
+      String(incoming.defaultTimezone || fallback.defaultTimezone).trim().slice(0, 64) ||
+      fallback.defaultTimezone,
+    defaultLocale:
+      String(incoming.defaultLocale || fallback.defaultLocale).trim().slice(0, 20) ||
+      fallback.defaultLocale,
+    currencyCode: VALID_CURRENCIES.has(incoming.currencyCode as InfrastructureSettings['currencyCode'])
+      ? (incoming.currencyCode as InfrastructureSettings['currencyCode'])
+      : fallback.currencyCode,
+    maxUploadSizeMb: clampInt(incoming.maxUploadSizeMb, 5, 250, fallback.maxUploadSizeMb),
+    apiRateLimitPerMinute: clampInt(
+      incoming.apiRateLimitPerMinute,
+      30,
+      2000,
+      fallback.apiRateLimitPerMinute
+    ),
+    mediaCacheTtlSeconds: clampInt(
+      incoming.mediaCacheTtlSeconds,
+      60,
+      86400,
+      fallback.mediaCacheTtlSeconds
+    ),
+    auditLogRetentionDays: clampInt(
+      incoming.auditLogRetentionDays,
+      30,
+      3650,
+      fallback.auditLogRetentionDays
+    ),
+    backupFrequency:
+      incoming.backupFrequency === 'weekly' || incoming.backupFrequency === 'manual'
+        ? incoming.backupFrequency
+        : 'daily',
+    featureFlags: {
+      enablePublicPortal:
+        typeof ff?.enablePublicPortal === 'boolean'
+          ? ff.enablePublicPortal
+          : fallback.featureFlags.enablePublicPortal,
+      enableApiAccess:
+        typeof ff?.enableApiAccess === 'boolean'
+          ? ff.enableApiAccess
+          : fallback.featureFlags.enableApiAccess,
+      enableCustomModules:
+        typeof ff?.enableCustomModules === 'boolean'
+          ? ff.enableCustomModules
+          : fallback.featureFlags.enableCustomModules,
+      enableAuditExport:
+        typeof ff?.enableAuditExport === 'boolean'
+          ? ff.enableAuditExport
+          : fallback.featureFlags.enableAuditExport,
+      enableWebhookRetries:
+        typeof ff?.enableWebhookRetries === 'boolean'
+          ? ff.enableWebhookRetries
+          : fallback.featureFlags.enableWebhookRetries,
+      readOnlyMaintenanceMode:
+        typeof ff?.readOnlyMaintenanceMode === 'boolean'
+          ? ff.readOnlyMaintenanceMode
+          : fallback.featureFlags.readOnlyMaintenanceMode,
+    },
+    customNavLinks,
+    customSettings,
+    infrastructureModules,
+  };
+}
+
+function sanitizeCustomModules(
+  incoming: unknown,
+  fallback: CustomModuleConfig[]
+): CustomModuleConfig[] {
+  if (!Array.isArray(incoming)) return fallback;
+  const out: CustomModuleConfig[] = [];
+  const seenIds = new Set<string>();
+  for (let idx = 0; idx < incoming.length && out.length < 20; idx++) {
+    const raw = incoming[idx] as Partial<CustomModuleConfig> | undefined;
+    if (!raw || typeof raw !== 'object') continue;
+    const name = String(raw.name || '').trim().slice(0, 80);
+    if (!name) continue;
+    const id =
+      String(raw.id || `mod-${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) ||
+      `mod-${idx + 1}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const slug =
+      String(raw.slug || name)
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 48) || id;
+
+    const kpis: CustomModuleKpi[] = Array.isArray(raw.kpis)
+      ? raw.kpis
+          .slice(0, 4)
+          .map((k) => ({
+            label: String(k?.label || '').trim().slice(0, 48),
+            value: String(k?.value || '0').trim().slice(0, 24),
+            hint: k?.hint ? String(k.hint).trim().slice(0, 60) : undefined,
+          }))
+          .filter((k) => k.label)
+      : [];
+
+    const checklistItems: CustomModuleChecklistItem[] = Array.isArray(raw.checklistItems)
+      ? raw.checklistItems
+          .slice(0, 12)
+          .map((c, cIdx) => ({
+            id:
+              String(c?.id || `chk-${cIdx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) ||
+              `chk-${cIdx + 1}`,
+            label: String(c?.label || '').trim().slice(0, 140),
+            completed: Boolean(c?.completed),
+            owner: c?.owner ? String(c.owner).trim().slice(0, 40) : undefined,
+          }))
+          .filter((c) => c.label)
+      : [];
+
+    const fields: CustomModuleField[] = Array.isArray(raw.fields)
+      ? raw.fields
+          .slice(0, 8)
+          .map((f, fIdx): CustomModuleField | null => {
+            const type = VALID_MODULE_FIELD_TYPES.has(f?.type as CustomModuleField['type'])
+              ? (f!.type as CustomModuleField['type'])
+              : 'text';
+            const label = String(f?.label || '').trim().slice(0, 60);
+            if (!label) return null;
+            return {
+              id:
+                String(f?.id || `mf-${fIdx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) ||
+                `mf-${fIdx + 1}`,
+              label,
+              type,
+              required: Boolean(f?.required),
+              options:
+                type === 'select' && Array.isArray(f?.options)
+                  ? f.options.map((o) => String(o).trim().slice(0, 50)).filter(Boolean).slice(0, 10)
+                  : undefined,
+            };
+          })
+          .filter((x): x is CustomModuleField => x !== null)
+      : [];
+
+    const seedEntries: CustomModuleEntry[] = Array.isArray(raw.seedEntries)
+      ? raw.seedEntries.slice(0, 20).map((en, eIdx) => {
+          const cleanVals: Record<string, string> = {};
+          if (en?.values && typeof en.values === 'object') {
+            for (const [k, v] of Object.entries(en.values).slice(0, 10)) {
+              const key = String(k).trim().slice(0, 60);
+              if (key) cleanVals[key] = String(v ?? '').trim().slice(0, 200);
+            }
+          }
+          return {
+            id:
+              String(en?.id || `ent-${eIdx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) ||
+              `ent-${eIdx + 1}`,
+            createdAt: String(en?.createdAt || new Date().toISOString()).slice(0, 40),
+            status:
+              en?.status === 'Pending' || en?.status === 'Completed' ? en.status : 'Active',
+            values: cleanVals,
+          };
+        })
+      : [];
+
+    const quickActions = Array.isArray(raw.quickActions)
+      ? raw.quickActions
+          .slice(0, 4)
+          .map((qa) => {
+            const target = sanitizeActionTarget(qa?.target);
+            const label = String(qa?.label || '').trim().slice(0, 48);
+            if (!target || !label) return null;
+            return { label, target };
+          })
+          .filter((x): x is { label: string; target: string } => x !== null)
+      : undefined;
+
+    out.push({
+      id,
+      slug,
+      name,
+      navLabel: String(raw.navLabel || name).trim().slice(0, 32),
+      description: String(raw.description || '').trim().slice(0, 280),
+      category: VALID_MODULE_CATS.has(raw.category as CustomModuleConfig['category'])
+        ? (raw.category as CustomModuleConfig['category'])
+        : 'Operations',
+      moduleType: VALID_MODULE_TYPES.has(raw.moduleType as CustomModuleConfig['moduleType'])
+        ? (raw.moduleType as CustomModuleConfig['moduleType'])
+        : 'tracker',
+      enabled: raw.enabled !== false,
+      showInSidebar: raw.showInSidebar !== false,
+      allowedRoles: sanitizeAllowedRoles(raw.allowedRoles),
+      kpis,
+      checklistItems,
+      fields,
+      seedEntries,
+      quickActions,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+  return out;
+}
+
 export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): PlatformSettings {
   const base = createDefaultSiteConfig();
   const sec = incoming.security || base.security;
@@ -199,6 +639,9 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
 
   return {
     brandName: String(incoming.brandName || base.brandName).trim().slice(0, 60) || base.brandName,
+    brandLogoUrl: isSafeImageSrc(String(incoming.brandLogoUrl || ''))
+      ? String(incoming.brandLogoUrl)
+      : base.brandLogoUrl,
     organizationTagline:
       String(incoming.organizationTagline || base.organizationTagline).trim().slice(0, 100) ||
       base.organizationTagline,
@@ -229,6 +672,19 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
           .filter(Boolean)
           .slice(0, 24)
       : base.customCourses,
+    customRegions: Array.isArray(incoming.customRegions)
+      ? (() => {
+          const clean = Array.from(
+            new Set(
+              incoming.customRegions
+                .map((r) => String(r).trim().slice(0, 64))
+                .filter((r) => r && r !== 'All Regions')
+            )
+          ).slice(0, 48);
+          return clean.length > 0 ? clean : base.customRegions;
+        })()
+      : base.customRegions,
+    customRoles: sanitizeCustomRoles(incoming.customRoles),
     security: {
       screenshotProtection:
         typeof sec.screenshotProtection === 'boolean'
@@ -284,6 +740,27 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
       };
       const incBranches = Number(pr.includedBranches);
       const trialDays = Number(pr.trialDays);
+      const accessMode: MultiBranchAdminAccessMode =
+        pr.multiBranchAdminAccess === 'super_admin_only' || pr.multiBranchAdminAccess === 'all_admins'
+          ? pr.multiBranchAdminAccess
+          : 'tier_or_paid';
+      const defaultTiers = base.pricing.tiers || [];
+      const tiers: PricingTierConfig[] = Array.isArray(pr.tiers) && pr.tiers.length > 0
+        ? pr.tiers.slice(0, 12).map((t, idx) => ({
+            id: String(t?.id || `tier-${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || `tier-${idx + 1}`,
+            name: String(t?.name || `Plan ${idx + 1}`).trim().slice(0, 64),
+            description: t?.description ? String(t.description).trim().slice(0, 200) : undefined,
+            monthlyPriceZar: clampPrice(t?.monthlyPriceZar, 1499),
+            annualPriceZar: clampPrice(t?.annualPriceZar, 14990),
+            includedBranches: clampInt(t?.includedBranches, 1, 200, 1),
+            maxRegionsPerBranch: clampInt(t?.maxRegionsPerBranch, 1, 50, 1),
+            allowMultiBranchAdmin: Boolean(t?.allowMultiBranchAdmin),
+            allowMultiRegionBranches: Boolean(t?.allowMultiRegionBranches),
+            includedAddonIds: Array.isArray(t?.includedAddonIds)
+              ? t.includedAddonIds.map((id) => String(id).trim().slice(0, 64)).filter(Boolean).slice(0, 40)
+              : [],
+          }))
+        : defaultTiers;
       return {
         enabled: typeof pr.enabled === 'boolean' ? pr.enabled : base.pricing.enabled,
         currency: 'ZAR' as const,
@@ -304,6 +781,14 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
           pr.perBranchPriceAnnualZar,
           base.pricing.perBranchPriceAnnualZar
         ),
+        perRegionPriceMonthlyZar: clampPrice(
+          pr.perRegionPriceMonthlyZar,
+          base.pricing.perRegionPriceMonthlyZar ?? 199
+        ),
+        perRegionPriceAnnualZar: clampPrice(
+          pr.perRegionPriceAnnualZar,
+          base.pricing.perRegionPriceAnnualZar ?? 1990
+        ),
         includedBranches:
           Number.isFinite(incBranches) && incBranches >= 1 && incBranches <= 100
             ? Math.round(incBranches)
@@ -320,10 +805,20 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
           String(pr.paymentGatewayLabel || base.pricing.paymentGatewayLabel)
             .trim()
             .slice(0, 80) || base.pricing.paymentGatewayLabel,
+        multiBranchAdminAccess: accessMode,
+        multiBranchMinTierId: String(pr.multiBranchMinTierId || base.pricing.multiBranchMinTierId || 'tier-growth').slice(0, 48),
+        tiers,
       };
     })(),
+    infrastructure: sanitizeInfrastructure(incoming.infrastructure, base.infrastructure!),
+    customModules: sanitizeCustomModules(incoming.customModules, base.customModules || []),
     homePage: {
-      theme: hp.theme === 'midnight' ? 'midnight' : 'editorial',
+      theme:
+        hp.theme === 'midnight'
+          ? 'midnight'
+          : hp.theme === 'flagship_landing'
+          ? 'flagship_landing'
+          : 'editorial',
       eyebrow: String(hp.eyebrow || base.homePage.eyebrow).trim().slice(0, 60),
       headline: String(hp.headline || base.homePage.headline).trim().slice(0, 160),
       subheadline: String(hp.subheadline || base.homePage.subheadline).trim().slice(0, 400),
@@ -340,6 +835,39 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
       heroImageUrl: isSafeImageSrc(String(hp.heroImageUrl || ''))
         ? String(hp.heroImageUrl)
         : base.homePage.heroImageUrl,
+      editorialThemeImageUrl:
+        hp.editorialThemeImageUrl && isSafeImageSrc(String(hp.editorialThemeImageUrl))
+          ? String(hp.editorialThemeImageUrl)
+          : undefined,
+      midnightThemeImageUrl:
+        hp.midnightThemeImageUrl && isSafeImageSrc(String(hp.midnightThemeImageUrl))
+          ? String(hp.midnightThemeImageUrl)
+          : undefined,
+      flagshipThemeImageUrl:
+        hp.flagshipThemeImageUrl && isSafeImageSrc(String(hp.flagshipThemeImageUrl))
+          ? String(hp.flagshipThemeImageUrl)
+          : undefined,
+      heroImageCaption: String(hp.heroImageCaption ?? base.homePage.heroImageCaption ?? '')
+        .trim()
+        .slice(0, 120),
+      heroImageBadge: String(hp.heroImageBadge ?? base.homePage.heroImageBadge ?? '')
+        .trim()
+        .slice(0, 60),
+      sectionsHeading: String(hp.sectionsHeading ?? base.homePage.sectionsHeading ?? '')
+        .trim()
+        .slice(0, 100),
+      sectionsCountSuffix: String(hp.sectionsCountSuffix ?? base.homePage.sectionsCountSuffix ?? '')
+        .trim()
+        .slice(0, 40),
+      videosHeading: String(hp.videosHeading ?? base.homePage.videosHeading ?? '')
+        .trim()
+        .slice(0, 100),
+      videosSubheading: String(hp.videosSubheading ?? base.homePage.videosSubheading ?? '')
+        .trim()
+        .slice(0, 240),
+      videosCtaLabel: String(hp.videosCtaLabel ?? base.homePage.videosCtaLabel ?? '')
+        .trim()
+        .slice(0, 50),
       stats: Array.isArray(hp.stats)
         ? hp.stats.slice(0, 6).map((st) => ({
             label: String(st?.label || '').trim().slice(0, 50),
@@ -361,7 +889,94 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
             visible: s?.visible !== false,
           }))
         : base.homePage.sections,
-      footerNote: String(hp.footerNote || base.homePage.footerNote).trim().slice(0, 180),
+      footerNote: String(hp.footerNote ?? base.homePage.footerNote).trim().slice(0, 180),
+      footerSupportText: String(hp.footerSupportText ?? base.homePage.footerSupportText ?? '')
+        .trim()
+        .slice(0, 140),
+      showPublicLandingBeforeLogin:
+        typeof hp.showPublicLandingBeforeLogin === 'boolean'
+          ? hp.showPublicLandingBeforeLogin
+          : base.homePage.showPublicLandingBeforeLogin,
+      signInButtonLabel: String(hp.signInButtonLabel ?? base.homePage.signInButtonLabel ?? 'Sign In')
+        .trim()
+        .slice(0, 32),
+      signUpButtonLabel: String(hp.signUpButtonLabel ?? base.homePage.signUpButtonLabel ?? 'Sign Up')
+        .trim()
+        .slice(0, 32),
+      headerMenus: Array.isArray(hp.headerMenus)
+        ? hp.headerMenus.slice(0, 8).map((m, idx) => ({
+            id: String(m?.id || `hm-${idx + 1}`).slice(0, 48),
+            label: String(m?.label || '').trim().slice(0, 32),
+            target: String(m?.target || '#features').trim().slice(0, 120),
+          })).filter((m) => m.label)
+        : base.homePage.headerMenus,
+      heroSlides: Array.isArray(hp.heroSlides)
+        ? hp.heroSlides.slice(0, 8).map((sl, idx) => ({
+            id: String(sl?.id || `hslide-${idx + 1}`).slice(0, 48),
+            eyebrow: String(sl?.eyebrow || '').trim().slice(0, 60),
+            headline: String(sl?.headline || '').trim().slice(0, 160),
+            subheadline: String(sl?.subheadline || '').trim().slice(0, 400),
+            imageUrl: isSafeImageSrc(String(sl?.imageUrl || ''))
+              ? String(sl.imageUrl)
+              : base.homePage.heroImageUrl,
+            caption: sl?.caption ? String(sl.caption).trim().slice(0, 120) : undefined,
+            badge: sl?.badge ? String(sl.badge).trim().slice(0, 60) : undefined,
+            ctaLabel: sl?.ctaLabel ? String(sl.ctaLabel).trim().slice(0, 40) : undefined,
+            ctaTarget: sl?.ctaTarget ? String(sl.ctaTarget).trim().slice(0, 80) : undefined,
+          })).filter((sl) => sl.headline)
+        : base.homePage.heroSlides,
+      carouselAutoPlay:
+        typeof hp.carouselAutoPlay === 'boolean'
+          ? hp.carouselAutoPlay
+          : base.homePage.carouselAutoPlay ?? true,
+      featuresHeading: String(hp.featuresHeading ?? base.homePage.featuresHeading ?? '')
+        .trim()
+        .slice(0, 100),
+      featuresSubheading: String(hp.featuresSubheading ?? base.homePage.featuresSubheading ?? '')
+        .trim()
+        .slice(0, 240),
+      features: Array.isArray(hp.features)
+        ? hp.features.slice(0, 12).map((ft, idx) => ({
+            id: String(ft?.id || `ft-${idx + 1}`).slice(0, 48),
+            badge: String(ft?.badge || '').trim().slice(0, 40),
+            title: String(ft?.title || '').trim().slice(0, 80),
+            description: String(ft?.description || '').trim().slice(0, 320),
+            iconKey: ['sparkles', 'shield', 'code', 'users', 'video', 'award'].includes(String(ft?.iconKey))
+              ? ft.iconKey
+              : 'sparkles',
+          })).filter((ft) => ft.title)
+        : base.homePage.features,
+      carouselHeading: String(hp.carouselHeading ?? base.homePage.carouselHeading ?? '')
+        .trim()
+        .slice(0, 100),
+      carouselSubheading: String(hp.carouselSubheading ?? base.homePage.carouselSubheading ?? '')
+        .trim()
+        .slice(0, 240),
+      carouselSlides: Array.isArray(hp.carouselSlides)
+        ? hp.carouselSlides.slice(0, 10).map((cs, idx) => ({
+            id: String(cs?.id || `cs-${idx + 1}`).slice(0, 48),
+            imageUrl: isSafeImageSrc(String(cs?.imageUrl || ''))
+              ? String(cs.imageUrl)
+              : base.homePage.heroImageUrl,
+            title: String(cs?.title || '').trim().slice(0, 80),
+            caption: String(cs?.caption || '').trim().slice(0, 240),
+            badge: cs?.badge ? String(cs.badge).trim().slice(0, 40) : undefined,
+          })).filter((cs) => cs.title)
+        : base.homePage.carouselSlides,
+      factsHeading: String(hp.factsHeading ?? base.homePage.factsHeading ?? '')
+        .trim()
+        .slice(0, 100),
+      factsSubheading: String(hp.factsSubheading ?? base.homePage.factsSubheading ?? '')
+        .trim()
+        .slice(0, 240),
+      facts: Array.isArray(hp.facts)
+        ? hp.facts.slice(0, 8).map((fc, idx) => ({
+            id: String(fc?.id || `fc-${idx + 1}`).slice(0, 48),
+            value: String(fc?.value || '').trim().slice(0, 24),
+            label: String(fc?.label || '').trim().slice(0, 60),
+            detail: fc?.detail ? String(fc.detail).trim().slice(0, 140) : undefined,
+          })).filter((fc) => fc.label)
+        : base.homePage.facts,
       updatedAt: new Date().toISOString(),
     },
     loginPage: {

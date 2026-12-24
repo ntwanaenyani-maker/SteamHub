@@ -27,10 +27,12 @@ import {
   Sparkles,
   Power,
   Trash2,
+  Sliders,
 } from 'lucide-react';
 import type { AppCategory, RoleKey, SteamApp, UserRecord } from '../types/steamhub';
 import { isAdminRole } from '../utils/rbac';
 import { getAuthHeaders } from '../lib/authHeaders';
+import { resolveHubAdminSourceUrl, resolveHubFallbackUrl } from '../data/hubFallbackUrls';
 import { DesignStudioWorkspace, TypingTrainerWorkspace } from './BuiltInHubWorkspaces';
 
 interface InnovatorHubViewProps {
@@ -40,6 +42,7 @@ interface InnovatorHubViewProps {
   theme: 'light' | 'dark';
   onLaunchApp: (appId: string) => void;
   onAddApp: (app: Omit<SteamApp, 'id' | 'launchCount' | 'weeklyDelta'>, customUrl?: string) => void;
+  onUpdateApp?: (appId: string, updates: Partial<SteamApp>, customUrl?: string) => void;
   onToggleApp: (appId: string) => void;
   onDeleteApp: (appId: string) => void;
 }
@@ -94,6 +97,7 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
   theme,
   onLaunchApp,
   onAddApp,
+  onUpdateApp,
   onToggleApp,
   onDeleteApp,
 }) => {
@@ -108,28 +112,70 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
 
   // Server-resolved admin-only URLs (strictly empty for non-admin sessions)
   const [adminUrlMap, setAdminUrlMap] = useState<Record<string, string>>({});
+  const [backendHubMode, setBackendHubMode] = useState<'checking' | 'express' | 'static'>('checking');
 
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newCat, setNewCat] = useState<AppCategory>('Coding');
   const [newUrl, setNewUrl] = useState('');
 
+  const [editingApp, setEditingApp] = useState<SteamApp | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [editCat, setEditCat] = useState<AppCategory>('Coding');
+  const [editUrl, setEditUrl] = useState('');
+
+  const handleStartEdit = (app: SteamApp) => {
+    setEditingApp(app);
+    setEditName(app.name);
+    setEditDesc(app.description);
+    setEditCat(app.category);
+    setEditUrl(resolveAdminUrl(app) || '');
+  };
+
+  const handleSaveEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingApp || !editName.trim() || !onUpdateApp) return;
+    onUpdateApp(
+      editingApp.id,
+      {
+        name: editName.trim(),
+        description: editDesc.trim(),
+        category: editCat,
+      },
+      editUrl.trim() ? editUrl.trim() : undefined
+    );
+    setEditingApp(null);
+  };
+
   const canAdmin = isAdminRole(effectiveRole);
   const isCustomLimited = Boolean(activeUser.accessPolicy) && !canAdmin && activeUser.role === effectiveRole;
 
-  // Fetch source URLs strictly when viewing as an admin; clear immediately when switching to non-admin
+  // Probe whether Express hub API is live (vs static Netlify hosting) and load admin source URLs
   useEffect(() => {
-    if (!canAdmin) {
-      setAdminUrlMap({});
-      return;
-    }
     let cancelled = false;
-    getAuthHeaders()
-      .then((headers) => fetch('/api/hub/apps', { headers, credentials: 'same-origin' }))
-      .then(async (resp) => {
-        if (!resp.ok || cancelled) return;
+    const loadHubBackend = async () => {
+      try {
+        const headers = canAdmin ? await getAuthHeaders() : {};
+        const resp = await fetch('/api/hub/apps', { headers, credentials: 'same-origin' });
+        const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+        if (!resp.ok || !contentType.includes('application/json')) {
+          if (!cancelled) {
+            setBackendHubMode('static');
+            setAdminUrlMap({});
+          }
+          return;
+        }
         const payload = await resp.json().catch(() => null);
-        if (!payload?.canViewUrls || !Array.isArray(payload.apps) || cancelled) {
+        if (!payload || !Array.isArray(payload.apps) || cancelled) {
+          if (!cancelled) {
+            setBackendHubMode('static');
+            setAdminUrlMap({});
+          }
+          return;
+        }
+        setBackendHubMode('express');
+        if (!canAdmin || !payload.canViewUrls) {
           setAdminUrlMap({});
           return;
         }
@@ -138,10 +184,14 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
           if (item.url) map[item.id] = item.url;
         }
         setAdminUrlMap(map);
-      })
-      .catch(() => {
-        if (!cancelled) setAdminUrlMap({});
-      });
+      } catch {
+        if (!cancelled) {
+          setBackendHubMode('static');
+          setAdminUrlMap({});
+        }
+      }
+    };
+    void loadHubBackend();
     return () => {
       cancelled = true;
     };
@@ -177,7 +227,11 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
 
   const resolveAdminUrl = (app: SteamApp): string | undefined => {
     if (!canAdmin) return undefined;
-    return adminUrlMap[app.id] || app.url;
+    return (
+      adminUrlMap[app.id] ||
+      app.url ||
+      (backendHubMode === 'static' ? resolveHubAdminSourceUrl(app) : undefined)
+    );
   };
 
   const handleCreate = (e: React.FormEvent) => {
@@ -220,10 +274,15 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
   };
 
   const launchedAdminUrl = launchedApp ? resolveAdminUrl(launchedApp) : undefined;
-  // Same-origin opaque launcher route keeps external URLs hidden from non-admins
-  const launchedFrameSrc = launchedApp
-    ? `/api/hub/launch/${encodeURIComponent(launchedApp.id)}?theme=${theme}&r=${frameReloadKey}`
-    : '';
+  // Use the opaque Express launcher when running full-stack; fall back cleanly to allowlisted HTTPS URLs on Netlify static hosting
+  const launchedFrameSrc = useMemo(() => {
+    if (!launchedApp || launchedApp.framePolicy === 'builtin') return '';
+    if (backendHubMode === 'checking') return '';
+    if (backendHubMode === 'express') {
+      return `/api/hub/launch/${encodeURIComponent(launchedApp.id)}?theme=${theme}&r=${frameReloadKey}`;
+    }
+    return resolveHubFallbackUrl(launchedApp) || '';
+  }, [launchedApp, backendHubMode, theme, frameReloadKey]);
 
   return (
     <div className="space-y-6">
@@ -424,6 +483,15 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
                     <>
                       <button
                         type="button"
+                        onClick={() => handleStartEdit(app)}
+                        aria-label={`Edit ${app.name}`}
+                        title="Edit app name, category, description & URL"
+                        className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Sliders className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => onToggleApp(app.id)}
                         aria-label={`${app.enabled ? 'Disable' : 'Enable'} ${app.name}`}
                         title={app.enabled ? 'Disable app' : 'Enable app'}
@@ -446,6 +514,76 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
               </article>
             );
           })}
+        </div>
+      )}
+
+      {/* Edit App Modal */}
+      {editingApp && canAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4" role="dialog" aria-modal="true">
+          <form onSubmit={handleSaveEdit} className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-6 space-y-4 shadow-2xl">
+            <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              Edit Innovator Hub App: {editingApp.name}
+            </h3>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">App Name</label>
+                <input
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">HTTPS URL / Join Class Link</label>
+                <input
+                  type="url"
+                  required
+                  pattern="https://.*"
+                  value={editUrl}
+                  onChange={(e) => setEditUrl(e.target.value)}
+                  placeholder="https://www.tinkercad.com/joinclass/..."
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-slate-900 dark:text-slate-100 font-mono text-[11px]"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Category</label>
+                <select
+                  value={editCat}
+                  onChange={(e) => setEditCat(e.target.value as AppCategory)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-slate-900 dark:text-slate-100"
+                >
+                  {CATEGORIES.filter((c) => c !== 'All').map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Description</label>
+                <textarea
+                  rows={2}
+                  value={editDesc}
+                  onChange={(e) => setEditDesc(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingApp(null)}
+                className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#3B5BDB] text-white hover:bg-[#324FC4] cursor-pointer"
+              >
+                Save changes
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -584,6 +722,27 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
                 ) : (
                   <DesignStudioWorkspace key={`design-${frameReloadKey}`} />
                 )
+              ) : backendHubMode === 'checking' ? (
+                <div className="flex h-full items-center justify-center bg-[#F6F7FA] dark:bg-[#0B1120]">
+                  <div className="text-center">
+                    <div className="w-7 h-7 mx-auto rounded-full border-2 border-[#3B5BDB] border-t-transparent animate-spin" />
+                    <p className="mt-2.5 text-xs font-medium text-slate-600 dark:text-slate-400">
+                      Connecting {launchedApp.name}…
+                    </p>
+                  </div>
+                </div>
+              ) : !launchedFrameSrc ? (
+                <div className="flex h-full items-center justify-center p-6 text-center">
+                  <div className="max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-6">
+                    <Lock className="w-6 h-6 text-[#3B5BDB] mx-auto mb-3" aria-hidden="true" />
+                    <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      {launchedApp.name} restricts embedded viewing
+                    </h3>
+                    <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
+                      Ask your SteamHub administrator if you need supervised external access to this platform.
+                    </p>
+                  </div>
+                </div>
               ) : (
                 <>
                   {frameLoading && (

@@ -33,11 +33,14 @@ import {
   DollarSign,
   Bus,
   Utensils,
+  Layers,
+  ExternalLink,
 } from 'lucide-react';
 import type {
   AppStateData,
   BranchRecord,
   ContentItem,
+  CustomModuleEntry,
   FormSubmissionRecord,
   HomePageTheme,
   NavSection,
@@ -50,16 +53,23 @@ import type {
 import {
   REGION_TO_BRANCH_ID,
   ROLE_LABELS,
+  canAllocateCoursesOrModules,
+  canAllocateLearners,
   canUserAccessSection,
   getEffectiveSections,
+  getLinkedLearnerIds,
   isAddonEnabled,
   isAdminRole,
+  isCourseAssignedToTeacher,
+  isLearnerLinkedToActor,
+  isSafeActionTarget,
   isSuperAdmin,
   resolveScopedBranchId,
   resolveUserBranchId,
 } from './utils/rbac';
 import { COURSES } from './data/seedData';
 import {
+  DEFAULT_BRAND_LOGO,
   HOME_THEME_EDITORIAL_IMAGE,
   HOME_THEME_MIDNIGHT_IMAGE,
 } from './data/defaultSiteConfig';
@@ -84,6 +94,7 @@ import { WhatsAppWidget } from './components/WhatsAppWidget';
 import { ScreenGuardOverlay } from './components/ScreenGuardOverlay';
 import { HomePageView } from './components/HomePageView';
 import { CustomPageView } from './components/CustomPageView';
+import { CustomModuleView } from './components/CustomModuleView';
 import { FormsDirectoryView } from './components/CustomFormRenderer';
 import { AdminSettingsView } from './components/AdminSettingsView';
 import { OverviewView } from './components/OverviewView';
@@ -108,7 +119,10 @@ import { StudentPortfolioView } from './components/StudentPortfolioView';
 import { ReportCardsView } from './components/ReportCardsView';
 import { StaffPayrollView } from './components/StaffPayrollView';
 import { ParentBookingView } from './components/ParentBookingView';
-import { LoctransieTransportView } from './components/LoctransieTransportView';
+import {
+  DEFAULT_TRANSPORT_STUDENTS,
+  LoctransieTransportView,
+} from './components/LoctransieTransportView';
 import { CanteenWalletView } from './components/CanteenWalletView';
 import { SmartTimetableView } from './components/SmartTimetableView';
 import { DigitalLibraryView } from './components/DigitalLibraryView';
@@ -151,6 +165,7 @@ const NAV_META: Record<NavSection, { label: string; icon: React.ComponentType<{ 
   tutor_marketplace: { label: 'Tutors & Volunteers', icon: HeartHandshake },
   mobile_app: { label: 'Mobile App', icon: Smartphone },
   pages: { label: 'Custom Pages', icon: FileText },
+  custom_module: { label: 'Workspace Modules', icon: Layers },
   forms: { label: 'Campus Forms', icon: ClipboardList },
   groups: { label: 'Groups', icon: FolderKanban },
   users: { label: 'Users & RBAC', icon: Users },
@@ -169,12 +184,21 @@ function SteamHubApp() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadThemePreference());
   const [activeUserId, setActiveUserId] = useState<string | null>(() => loadLastUserId());
   const [rolePreview, setRolePreview] = useState<RoleKey | null>(null);
+  const [customRolePreview, setCustomRolePreview] = useState<string | null>(null);
   const [selectedBranchId, setSelectedBranchId] = useState<string>('all');
   const [section, setSection] = useState<NavSection>('overview');
   const [selectedCustomPageId, setSelectedCustomPageId] = useState<string | null>(null);
+  const [selectedCustomModuleId, setSelectedCustomModuleId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [hasServerAuth, setHasServerAuth] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
 
   const isOnline = useOnlineStatus();
   const { permission: pushPermission, requestPermission, sendNativePushNotification } =
@@ -329,17 +353,37 @@ function SteamHubApp() {
     [data.users, activeUserId]
   );
 
+  const activeCustomRole = useMemo(() => {
+    const customList = data.siteConfig.customRoles || [];
+    if (
+      activeUser &&
+      isAdminRole(activeUser.role) &&
+      data.siteConfig.allowInAppRolePreview !== false &&
+      customRolePreview
+    ) {
+      return customList.find((cr) => cr.id === customRolePreview) || null;
+    }
+    if (activeUser?.customRoleId && !rolePreview) {
+      return customList.find((cr) => cr.id === activeUser.customRoleId) || null;
+    }
+    return null;
+  }, [data.siteConfig.customRoles, data.siteConfig.allowInAppRolePreview, activeUser, customRolePreview, rolePreview]);
+
   const effectiveRole: RoleKey = useMemo(() => {
     if (!activeUser) return 'learner';
     if (
       isAdminRole(activeUser.role) &&
-      data.siteConfig.allowInAppRolePreview !== false &&
-      rolePreview
+      data.siteConfig.allowInAppRolePreview !== false
     ) {
-      return rolePreview;
+      if (activeCustomRole && customRolePreview) {
+        return activeCustomRole.baseRole;
+      }
+      if (rolePreview) {
+        return rolePreview;
+      }
     }
     return activeUser.role;
-  }, [activeUser, rolePreview, data.siteConfig.allowInAppRolePreview]);
+  }, [activeUser, activeCustomRole, customRolePreview, rolePreview, data.siteConfig.allowInAppRolePreview]);
 
   const activeSchool = useMemo(() => {
     if (!activeUser) return null;
@@ -370,9 +414,19 @@ function SteamHubApp() {
         activeUser,
         data.siteConfig.addons,
         activeSchool,
-        pricingEnabled
+        pricingEnabled,
+        data.siteConfig.customRoles,
+        customRolePreview
       ),
-    [effectiveRole, activeUser, data.siteConfig.addons, activeSchool, pricingEnabled]
+    [
+      effectiveRole,
+      activeUser,
+      data.siteConfig.addons,
+      activeSchool,
+      pricingEnabled,
+      data.siteConfig.customRoles,
+      customRolePreview,
+    ]
   );
 
   const sidebarPinnedPages = useMemo(() => {
@@ -384,6 +438,31 @@ function SteamHubApp() {
     });
   }, [navSections, data.siteConfig.customPages, effectiveRole]);
 
+  const customModulesEnabledGlobally =
+    data.siteConfig.infrastructure?.featureFlags?.enableCustomModules !== false;
+
+  const sidebarPinnedModules = useMemo(() => {
+    if (!customModulesEnabledGlobally || !navSections.includes('custom_module')) return [];
+    return (data.siteConfig.customModules || []).filter((mod) => {
+      if (!mod.enabled || !mod.showInSidebar) return false;
+      if (isSuperAdmin(effectiveRole) || mod.allowedRoles === 'all') return true;
+      return mod.allowedRoles.includes(effectiveRole);
+    });
+  }, [
+    customModulesEnabledGlobally,
+    navSections,
+    data.siteConfig.customModules,
+    effectiveRole,
+  ]);
+
+  const sidebarCustomLinks = useMemo(() => {
+    return (data.siteConfig.infrastructure?.customNavLinks || []).filter((lnk) => {
+      if (!isSafeActionTarget(lnk.target)) return false;
+      if (isSuperAdmin(effectiveRole) || lnk.allowedRoles === 'all') return true;
+      return lnk.allowedRoles.includes(effectiveRole);
+    });
+  }, [data.siteConfig.infrastructure?.customNavLinks, effectiveRole]);
+
   // Keep active section allowed for current role, addon config, school plan, and per-user access limits
   useEffect(() => {
     if (
@@ -394,12 +473,24 @@ function SteamHubApp() {
         activeUser,
         data.siteConfig.addons,
         activeSchool,
-        pricingEnabled
+        pricingEnabled,
+        data.siteConfig.customRoles,
+        customRolePreview
       )
     ) {
       setSection(navSections[0] || 'home');
     }
-  }, [activeUser, effectiveRole, section, data.siteConfig.addons, activeSchool, pricingEnabled, navSections]);
+  }, [
+    activeUser,
+    effectiveRole,
+    section,
+    data.siteConfig.addons,
+    activeSchool,
+    pricingEnabled,
+    data.siteConfig.customRoles,
+    customRolePreview,
+    navSections,
+  ]);
 
   const appendAudit = (action: string, target: string, detail: string) => {
     if (!activeUser) return;
@@ -418,6 +509,34 @@ function SteamHubApp() {
         ...prev.auditLogs,
       ].slice(0, 60),
     }));
+  };
+
+  const appendNotification = (
+    title: string,
+    body: string,
+    targetRole: 'all' | RoleKey = 'all',
+    severity: 'info' | 'success' | 'warning' = 'info'
+  ) => {
+    if (!activeUser) return;
+    setData((prev) => ({
+      ...prev,
+      notifications: [
+        {
+          id: `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title,
+          body,
+          targetRole,
+          targetRegion: activeUser.region,
+          severity,
+          senderId: activeUser.id,
+          senderName: activeUser.displayName,
+          readBy: [],
+          createdAt: new Date().toISOString(),
+        },
+        ...prev.notifications,
+      ].slice(0, 80),
+    }));
+    sendNativePushNotification(title, body);
   };
 
   const recordOfflineQueue = (
@@ -488,6 +607,7 @@ function SteamHubApp() {
     saveLastUserId(chosenId);
     setHasServerAuth(true);
     setRolePreview(null);
+    setCustomRolePreview(null);
     setSection('overview');
   };
 
@@ -507,6 +627,7 @@ function SteamHubApp() {
     saveLastUserId(payload.user.id);
     setHasServerAuth(payload.serverAuthed);
     setRolePreview(null);
+    setCustomRolePreview(null);
     setSection('school_portal');
     showToast(`Welcome, ${payload.school.name}! School workspace activated.`);
   };
@@ -528,6 +649,7 @@ function SteamHubApp() {
     saveLastUserId(user.id);
     setHasServerAuth(true);
     setRolePreview(null);
+    setCustomRolePreview(null);
     setSection(isAdminRole(user.role) ? 'analytics' : 'overview');
   };
 
@@ -537,6 +659,7 @@ function SteamHubApp() {
     saveLastUserId(match.id);
     setHasServerAuth(false);
     setRolePreview(null);
+    setCustomRolePreview(null);
     setSection(isAdminRole(role) ? 'analytics' : 'overview');
   };
 
@@ -547,6 +670,7 @@ function SteamHubApp() {
     saveLastUserId(null);
     setHasServerAuth(false);
     setRolePreview(null);
+    setCustomRolePreview(null);
     setSection('overview');
   };
 
@@ -591,9 +715,13 @@ function SteamHubApp() {
 
   const handleQuickSwitchHomeTheme = (nextTheme: HomePageTheme) => {
     const curr = data.siteConfig;
+    const editorialArt = curr.homePage.editorialThemeImageUrl || HOME_THEME_EDITORIAL_IMAGE;
+    const midnightArt = curr.homePage.midnightThemeImageUrl || HOME_THEME_MIDNIGHT_IMAGE;
     const swapHero =
       curr.homePage.heroImageUrl === HOME_THEME_EDITORIAL_IMAGE ||
-      curr.homePage.heroImageUrl === HOME_THEME_MIDNIGHT_IMAGE;
+      curr.homePage.heroImageUrl === HOME_THEME_MIDNIGHT_IMAGE ||
+      curr.homePage.heroImageUrl === editorialArt ||
+      curr.homePage.heroImageUrl === midnightArt;
     const nextConfig: PlatformSettings = {
       ...curr,
       homePage: {
@@ -601,8 +729,8 @@ function SteamHubApp() {
         theme: nextTheme,
         heroImageUrl: swapHero
           ? nextTheme === 'midnight'
-            ? HOME_THEME_MIDNIGHT_IMAGE
-            : HOME_THEME_EDITORIAL_IMAGE
+            ? midnightArt
+            : editorialArt
           : curr.homePage.heroImageUrl,
         updatedAt: new Date().toISOString(),
       },
@@ -660,9 +788,11 @@ function SteamHubApp() {
   ).length;
   const canUseAssistant =
     assistantAddonEnabled &&
-    (isAdminRole(effectiveRole) ||
-      activeUser.role !== effectiveRole ||
-      activeUser.accessPolicy?.canUseAssistant !== false);
+    (activeCustomRole
+      ? activeCustomRole.canUseAssistant
+      : isAdminRole(effectiveRole) ||
+        activeUser.role !== effectiveRole ||
+        activeUser.accessPolicy?.canUseAssistant !== false);
 
   return (
     <div className="min-h-screen flex overflow-x-clip bg-[#F6F7FA] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
@@ -682,13 +812,24 @@ function SteamHubApp() {
         }`}
       >
         <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              const dashboardHome: NavSection = navSections.includes('overview')
+                ? 'overview'
+                : navSections[0] || 'home';
+              handleNavigate(dashboardHome);
+            }}
+            aria-label={`Go to ${data.siteConfig.brandName} Dashboard Home`}
+            className="flex items-center gap-2.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40 cursor-pointer"
+          >
             <img
-              src="/assets/aistudio/BackgroundEraser_20261224_101749522_d487e46b.png"
-              alt="STEAM for kids"
+              src={data.siteConfig.brandLogoUrl || DEFAULT_BRAND_LOGO}
+              alt={data.siteConfig.brandName}
+              referrerPolicy="no-referrer"
               className="h-11 w-auto max-w-[180px] object-contain"
             />
-          </div>
+          </button>
           <button
             type="button"
             onClick={() => setMobileMenuOpen(false)}
@@ -731,6 +872,70 @@ function SteamHubApp() {
               </button>
             );
           })}
+
+          {sidebarPinnedModules.length > 0 && (
+            <div className="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
+              <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Modules &amp; Functionality
+              </div>
+              {sidebarPinnedModules.map((mod) => {
+                const active =
+                  section === 'custom_module' &&
+                  (selectedCustomModuleId === mod.id ||
+                    (!selectedCustomModuleId && sidebarPinnedModules[0]?.id === mod.id));
+                return (
+                  <button
+                    key={mod.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCustomModuleId(mod.id);
+                      handleNavigate('custom_module');
+                    }}
+                    className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      active
+                        ? 'bg-[#3B5BDB]/10 text-[#3B5BDB] dark:text-[#7BA0FF]'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{mod.navLabel || mod.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {sidebarCustomLinks.length > 0 && (
+            <div className="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
+              <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Quick Shortcuts
+              </div>
+              {sidebarCustomLinks.map((lnk) =>
+                lnk.target.startsWith('#section:') ? (
+                  <button
+                    key={lnk.id}
+                    type="button"
+                    onClick={() => handleNavigate(lnk.target.slice('#section:'.length) as NavSection)}
+                    className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{lnk.label}</span>
+                  </button>
+                ) : (
+                  <a
+                    key={lnk.id}
+                    href={lnk.target}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{lnk.label}</span>
+                  </a>
+                )
+              )}
+            </div>
+          )}
 
           {sidebarPinnedPages.length > 0 && (
             <div className="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
@@ -779,7 +984,10 @@ function SteamHubApp() {
                 {activeUser.displayName}
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {ROLE_LABELS[activeUser.role]}
+                {activeUser.customRoleId
+                  ? data.siteConfig.customRoles?.find((cr) => cr.id === activeUser.customRoleId)?.name ||
+                    ROLE_LABELS[activeUser.role]
+                  : ROLE_LABELS[activeUser.role]}
               </div>
             </div>
           </button>
@@ -838,15 +1046,35 @@ function SteamHubApp() {
             {isAdminRole(activeUser.role) && data.siteConfig.allowInAppRolePreview !== false && (
               <select
                 aria-label="Preview workspace as role"
-                value={effectiveRole}
-                onChange={(e) => setRolePreview(e.target.value as RoleKey)}
+                value={customRolePreview ? `custom:${customRolePreview}` : effectiveRole}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val.startsWith('custom:')) {
+                    setCustomRolePreview(val.slice('custom:'.length));
+                    setRolePreview(null);
+                  } else {
+                    setCustomRolePreview(null);
+                    setRolePreview(val as RoleKey);
+                  }
+                }}
                 className="hidden sm:block rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200"
               >
-                {Object.entries(ROLE_LABELS).map(([k, label]) => (
-                  <option key={k} value={k}>
-                    View as: {label}
-                  </option>
-                ))}
+                <optgroup label="Standard Roles">
+                  {Object.entries(ROLE_LABELS).map(([k, label]) => (
+                    <option key={k} value={k}>
+                      View as: {label}
+                    </option>
+                  ))}
+                </optgroup>
+                {(data.siteConfig.customRoles?.length || 0) > 0 && (
+                  <optgroup label="Custom Roles">
+                    {data.siteConfig.customRoles!.map((cr) => (
+                      <option key={cr.id} value={`custom:${cr.id}`}>
+                        View as: {cr.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             )}
 
@@ -878,6 +1106,34 @@ function SteamHubApp() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
+          {gmpQuotaExceeded && (
+            <div
+              role="alert"
+              className="sticky top-16 z-30 mb-4 rounded-xl border border-amber-400 bg-amber-50 dark:bg-amber-950/80 dark:border-amber-700 px-4 py-2.5 text-xs font-medium text-amber-950 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2"
+            >
+              <span>
+                The free Google Maps quota for this app has been exceeded. Maps may not display until usage resets or billing is enabled.
+              </span>
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold underline whitespace-nowrap"
+              >
+                Learn more
+              </a>
+            </div>
+          )}
+
+          {data.siteConfig.infrastructure?.featureFlags?.readOnlyMaintenanceMode && (
+            <div
+              role="note"
+              className="mb-4 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-2.5 text-xs font-medium text-amber-950 dark:text-amber-200"
+            >
+              Read-only maintenance mode is active ({data.siteConfig.infrastructure.environmentLabel}). Contact {data.siteConfig.supportEmail} before making production roster updates.
+            </div>
+          )}
+
           {data.siteConfig.maintenanceBannerEnabled && data.siteConfig.maintenanceBannerText && (
             <div
               role="note"
@@ -895,8 +1151,22 @@ function SteamHubApp() {
               activeUser={activeUser}
               effectiveRole={effectiveRole}
               availableSections={navSections}
+              hasServerAuth={hasServerAuth}
               onNavigate={handleNavigate}
               onQuickSwitchTheme={isAdminRole(effectiveRole) ? handleQuickSwitchHomeTheme : undefined}
+              onConfigReplaced={
+                isSuperAdmin(effectiveRole)
+                  ? (nextConfig, auditLabel) => {
+                      setData((prev) => ({ ...prev, siteConfig: nextConfig }));
+                      appendAudit(
+                        'Updated Home Page image',
+                        auditLabel,
+                        'Replaced Home Page artwork via Super Admin upload.'
+                      );
+                      showToast(auditLabel);
+                    }
+                  : undefined
+              }
             />
           )}
 
@@ -907,6 +1177,27 @@ function SteamHubApp() {
               effectiveRole={effectiveRole}
               theme={theme}
               scopedBranchId={scopedBranchId}
+              onboardingProgress={data.onboardingProgress?.[activeUser.id] || {}}
+              onToggleOnboardingItem={(itemId) => {
+                setData((prev) => {
+                  const userMap = prev.onboardingProgress?.[activeUser.id] || {};
+                  return {
+                    ...prev,
+                    onboardingProgress: {
+                      ...(prev.onboardingProgress || {}),
+                      [activeUser.id]: {
+                        ...userMap,
+                        [itemId]: !userMap[itemId],
+                      },
+                    },
+                  };
+                });
+              }}
+              onDispatchReminder={(title, body) => {
+                appendNotification(title, body, 'all', 'warning');
+                appendAudit('Sent deadline reminder', title, body);
+                showToast('Deadline reminder sent.');
+              }}
               onNavigate={handleNavigate}
             />
           )}
@@ -1075,6 +1366,7 @@ function SteamHubApp() {
             <BranchesView
               branches={data.branches}
               activeSchool={activeSchool}
+              siteConfig={data.siteConfig}
               pricingEnabled={pricingEnabled}
               includedBranches={data.siteConfig.pricing.includedBranches}
               users={data.users}
@@ -1083,12 +1375,61 @@ function SteamHubApp() {
               onlineCourses={data.onlineCourses}
               selectedBranchId={scopedBranchId}
               effectiveRole={effectiveRole}
+              onNavigate={handleNavigate}
               onSelectBranch={(brId) => {
                 setSelectedBranchId(brId);
                 const label = brId === 'all' ? 'All Campuses (Head Office)' : data.branches.find((b) => b.id === brId)?.name || brId;
                 showToast(`Switched active branch view to ${label}.`);
               }}
+              onUpdateBranchRegions={(branchId, regions) => {
+                if (!isAdminRole(effectiveRole) || regions.length === 0) return;
+                setData((prev) => ({
+                  ...prev,
+                  branches: prev.branches.map((b) =>
+                    b.id === branchId ? { ...b, region: regions[0], regions } : b
+                  ),
+                }));
+                const target = data.branches.find((b) => b.id === branchId);
+                if (target) {
+                  appendAudit('Updated branch regions', target.name, `Assigned regions: ${regions.join(', ')}.`);
+                }
+                showToast('Branch regions updated.');
+              }}
+              onUpdateBranchBranding={(branchId, branding) => {
+                if (!isAdminRole(effectiveRole)) return;
+                setData((prev) => ({
+                  ...prev,
+                  branches: prev.branches.map((b) =>
+                    b.id === branchId ? { ...b, ...branding } : b
+                  ),
+                }));
+                const target = data.branches.find((b) => b.id === branchId);
+                if (target) {
+                  appendAudit(
+                    'Updated branch branding',
+                    target.name,
+                    `Subdomain: ${branding.subdomainSlug || 'none'} · Accent: ${branding.accentColor || 'default'}.`
+                  );
+                }
+                showToast('Branch branding saved.');
+              }}
+              onAddRegion={(regionName) => {
+                const cleaned = regionName.trim();
+                if (!cleaned) return;
+                const existing = data.siteConfig.customRegions || [];
+                if (existing.includes(cleaned)) return;
+                saveSiteConfig(
+                  {
+                    ...data.siteConfig,
+                    customRegions: [...existing, cleaned],
+                    updatedAt: new Date().toISOString(),
+                  },
+                  `Added region "${cleaned}"`
+                );
+                showToast(`Region "${cleaned}" added.`);
+              }}
               onCreateBranch={(payload) => {
+                if (!isAdminRole(effectiveRole)) return;
                 const id = `br-${Date.now().toString(36)}`;
                 setData((prev) => ({
                   ...prev,
@@ -1111,6 +1452,7 @@ function SteamHubApp() {
                 showToast(`Branch "${payload.name}" added.`);
               }}
               onToggleBranchStatus={(branchId) => {
+                if (!isAdminRole(effectiveRole)) return;
                 const target = data.branches.find((b) => b.id === branchId);
                 const nextStatus = target?.status === 'active' ? 'inactive' : 'active';
                 setData((prev) => ({
@@ -1121,6 +1463,7 @@ function SteamHubApp() {
                 showToast(`Branch status set to ${nextStatus}.`);
               }}
               onAssignUserBranch={(userId, branchId) => {
+                if (!isAdminRole(effectiveRole)) return;
                 const targetUser = data.users.find((u) => u.id === userId);
                 const targetBranch = data.branches.find((b) => b.id === branchId);
                 setData((prev) => ({
@@ -1285,6 +1628,28 @@ function SteamHubApp() {
                 if (target) appendAudit('Deleted STEAM app', target.name, 'Removed tool from launcher.');
                 showToast('App removed.');
               }}
+              onUpdateApp={(appId, updates, customUrl) => {
+                if (customUrl) {
+                  getAuthHeaders({ 'Content-Type': 'application/json' })
+                    .then((headers) =>
+                      fetch(`/api/hub/apps/${encodeURIComponent(appId)}`, {
+                        method: 'PATCH',
+                        headers,
+                        credentials: 'same-origin',
+                        body: JSON.stringify({ ...updates, url: customUrl }),
+                      })
+                    )
+                    .catch(() => {});
+                }
+                setData((prev) => ({
+                  ...prev,
+                  apps: prev.apps.map((a) =>
+                    a.id === appId ? { ...a, ...updates, ...(customUrl ? { url: customUrl } : {}) } : a
+                  ),
+                }));
+                appendAudit('Updated STEAM app', updates.name || appId, 'Updated Innovator Hub service configuration.');
+                showToast('App configuration updated.');
+              }}
             />
           )}
 
@@ -1296,6 +1661,14 @@ function SteamHubApp() {
               effectiveRole={effectiveRole}
               siteConfig={data.siteConfig}
               onCreateContent={(item: Omit<ContentItem, 'id' | 'views' | 'completions' | 'weeklyDelta' | 'updatedAt'>) => {
+                if ((item.kind === 'course' || item.kind === 'video') && !canAllocateCoursesOrModules(effectiveRole)) {
+                  showToast('Only administrators can allocate or publish courses.');
+                  return;
+                }
+                if (effectiveRole === 'teacher' && !isCourseAssignedToTeacher('teacher', activeUser, item.courseName)) {
+                  showToast('You can only publish content to courses assigned to you.');
+                  return;
+                }
                 const id = `cnt-${Date.now().toString(36)}`;
                 setData((prev) => ({
                   ...prev,
@@ -1320,6 +1693,14 @@ function SteamHubApp() {
                 showToast('Offline cache updated.');
               }}
               onToggleStatus={(contentId) => {
+                const target = data.content.find((c) => c.id === contentId);
+                if (!target) return;
+                if ((target.kind === 'course' || target.kind === 'video') && !canAllocateCoursesOrModules(effectiveRole)) {
+                  return;
+                }
+                if (effectiveRole === 'teacher' && !isCourseAssignedToTeacher('teacher', activeUser, target.courseName)) {
+                  return;
+                }
                 setData((prev) => ({
                   ...prev,
                   content: prev.content.map((c) =>
@@ -1331,11 +1712,18 @@ function SteamHubApp() {
               }}
               onDeleteContent={(contentId) => {
                 const target = data.content.find((c) => c.id === contentId);
+                if (!target) return;
+                if ((target.kind === 'course' || target.kind === 'video') && !canAllocateCoursesOrModules(effectiveRole)) {
+                  return;
+                }
+                if (effectiveRole === 'teacher' && !isCourseAssignedToTeacher('teacher', activeUser, target.courseName)) {
+                  return;
+                }
                 setData((prev) => ({
                   ...prev,
                   content: prev.content.filter((c) => c.id !== contentId),
                 }));
-                if (target?.videoId) {
+                if (target.videoId) {
                   getAuthHeaders()
                     .then((headers) =>
                       fetch(`/api/videos/${encodeURIComponent(target.videoId!)}`, {
@@ -1346,7 +1734,7 @@ function SteamHubApp() {
                     )
                     .catch(() => {});
                 }
-                if (target) appendAudit('Deleted content', target.title, `Removed ${target.kind}.`);
+                appendAudit('Deleted content', target.title, `Removed ${target.kind}.`);
                 showToast('Content removed.');
               }}
               onViewContent={(contentId) => {
@@ -1386,6 +1774,10 @@ function SteamHubApp() {
                 showToast(`Quiz saved: ${score}/${maxScore}.`);
               }}
               onGradeSubmission={(submissionId, feedback) => {
+                const target = data.submissions.find((s) => s.id === submissionId);
+                if (effectiveRole === 'teacher' && (!target || !isLearnerLinkedToActor('teacher', activeUser, target.learnerId))) {
+                  return;
+                }
                 setData((prev) => ({
                   ...prev,
                   submissions: prev.submissions.map((s) =>
@@ -1408,6 +1800,107 @@ function SteamHubApp() {
               availableSections={navSections}
               whatsappConfig={whatsappAddonEnabled ? data.siteConfig.whatsapp : undefined}
               onRecordSubmission={recordFormSubmission}
+              onNavigate={handleNavigate}
+            />
+          )}
+
+          {section === 'custom_module' && (
+            <CustomModuleView
+              modules={data.siteConfig.customModules || []}
+              selectedModuleId={selectedCustomModuleId}
+              onSelectModule={(modId) => setSelectedCustomModuleId(modId)}
+              entriesByModule={data.customModuleEntries || {}}
+              checklistStateByModule={data.customModuleChecklistState || {}}
+              activeUser={activeUser}
+              effectiveRole={effectiveRole}
+              availableSections={navSections}
+              onAddEntry={(moduleId, entry: CustomModuleEntry) => {
+                const mod = (data.siteConfig.customModules || []).find((m) => m.id === moduleId);
+                setData((prev) => {
+                  const currentList =
+                    prev.customModuleEntries?.[moduleId] ?? mod?.seedEntries ?? [];
+                  return {
+                    ...prev,
+                    customModuleEntries: {
+                      ...(prev.customModuleEntries || {}),
+                      [moduleId]: [entry, ...currentList],
+                    },
+                  };
+                });
+                appendAudit(
+                  'Logged module entry',
+                  mod?.name || moduleId,
+                  `Added entry (${entry.status}) by ${activeUser.displayName}.`
+                );
+                showToast(`Added entry to ${mod?.name || 'module'}.`);
+              }}
+              onCycleEntryStatus={(moduleId, entryId) => {
+                const mod = (data.siteConfig.customModules || []).find((m) => m.id === moduleId);
+                const nextMap: Record<CustomModuleEntry['status'], CustomModuleEntry['status']> = {
+                  Active: 'Pending',
+                  Pending: 'Completed',
+                  Completed: 'Active',
+                };
+                setData((prev) => {
+                  const currentList =
+                    prev.customModuleEntries?.[moduleId] ?? mod?.seedEntries ?? [];
+                  return {
+                    ...prev,
+                    customModuleEntries: {
+                      ...(prev.customModuleEntries || {}),
+                      [moduleId]: currentList.map((en) =>
+                        en.id === entryId ? { ...en, status: nextMap[en.status] } : en
+                      ),
+                    },
+                  };
+                });
+              }}
+              onDeleteEntry={(moduleId, entryId) => {
+                const mod = (data.siteConfig.customModules || []).find((m) => m.id === moduleId);
+                setData((prev) => {
+                  const currentList =
+                    prev.customModuleEntries?.[moduleId] ?? mod?.seedEntries ?? [];
+                  return {
+                    ...prev,
+                    customModuleEntries: {
+                      ...(prev.customModuleEntries || {}),
+                      [moduleId]: currentList.filter((en) => en.id !== entryId),
+                    },
+                  };
+                });
+                showToast('Entry removed.');
+              }}
+              onToggleChecklist={(moduleId, itemId, nextCompleted) => {
+                setData((prev) => ({
+                  ...prev,
+                  customModuleChecklistState: {
+                    ...(prev.customModuleChecklistState || {}),
+                    [moduleId]: {
+                      ...((prev.customModuleChecklistState || {})[moduleId] || {}),
+                      [itemId]: nextCompleted,
+                    },
+                  },
+                }));
+              }}
+              onAddChecklistItem={(moduleId, label) => {
+                if (!canAllocateCoursesOrModules(effectiveRole)) return;
+                const itemId = `chk-${Date.now().toString(36)}`;
+                const nextModules = (data.siteConfig.customModules || []).map((m) =>
+                  m.id === moduleId
+                    ? {
+                        ...m,
+                        checklistItems: [
+                          ...m.checklistItems,
+                          { id: itemId, label, completed: false },
+                        ],
+                      }
+                    : m
+                );
+                saveSiteConfig(
+                  { ...data.siteConfig, customModules: nextModules, updatedAt: new Date().toISOString() },
+                  `Added checklist step "${label}"`
+                );
+              }}
               onNavigate={handleNavigate}
             />
           )}
@@ -1441,7 +1934,12 @@ function SteamHubApp() {
           )}
 
           {section === 'report_cards' && (
-            <ReportCardsView activeUser={activeUser} activeSchool={activeSchool} />
+            <ReportCardsView
+              activeUser={activeUser}
+              activeSchool={activeSchool}
+              users={data.users}
+              effectiveRole={effectiveRole}
+            />
           )}
 
           {section === 'staff_payroll' && (
@@ -1453,7 +1951,91 @@ function SteamHubApp() {
           )}
 
           {section === 'transport_tracker' && (
-            <LoctransieTransportView activeUser={activeUser} activeSchool={activeSchool} />
+            <LoctransieTransportView
+              activeUser={activeUser}
+              activeSchool={activeSchool}
+              effectiveRole={effectiveRole}
+              allUsers={data.users}
+              students={data.transportStudents && data.transportStudents.length > 0 ? data.transportStudents : DEFAULT_TRANSPORT_STUDENTS}
+              absenceRequests={data.absenceRequests || []}
+              onChangeStudents={(nextStudents) => {
+                setData((prev) => ({ ...prev, transportStudents: nextStudents }));
+              }}
+              onSubmitAbsence={(req) => {
+                const newReq = {
+                  ...req,
+                  id: `abs-${Date.now().toString(36)}`,
+                  status: 'submitted' as const,
+                  createdAt: new Date().toISOString(),
+                };
+                setData((prev) => {
+                  const baseStudents =
+                    prev.transportStudents && prev.transportStudents.length > 0
+                      ? prev.transportStudents
+                      : DEFAULT_TRANSPORT_STUDENTS;
+                  const nextStudents = baseStudents.map((st) =>
+                    st.id === req.studentId ||
+                    (req.learnerId && st.learnerId === req.learnerId) ||
+                    st.name.toLowerCase() === req.learnerName.toLowerCase()
+                      ? { ...st, status: 'absent' as const, lastUpdatedAt: new Date().toISOString() }
+                      : st
+                  );
+                  return {
+                    ...prev,
+                    transportStudents: nextStudents,
+                    absenceRequests: [newReq, ...(prev.absenceRequests || [])],
+                  };
+                });
+                appendNotification(
+                  `Absence notice: ${req.learnerName}`,
+                  `${req.parentName} reported absence for ${req.date} (${req.reason}). Bus manifest pin updated to Absent.`,
+                  'teacher',
+                  'warning'
+                );
+                appendNotification(
+                  `Bus manifest update: ${req.learnerName} absent`,
+                  `Skip pickup on ${req.date} — ${req.reason}.`,
+                  'admin',
+                  'warning'
+                );
+                appendAudit('Submitted absence request', req.learnerName, `${req.date}: ${req.reason}`);
+                showToast(`Absence submitted for ${req.learnerName}. Driver & teacher notified.`);
+              }}
+              onAcknowledgeAbsence={(absenceId) => {
+                setData((prev) => ({
+                  ...prev,
+                  absenceRequests: (prev.absenceRequests || []).map((a) =>
+                    a.id === absenceId ? { ...a, status: 'acknowledged' } : a
+                  ),
+                }));
+                showToast('Absence request acknowledged.');
+              }}
+              onDispatchAlert={(title, body, severity = 'info') => {
+                appendNotification(title, body, 'parent', severity);
+                showToast(title);
+              }}
+              onFlagChatPii={(recipientName, reasons, snippet) => {
+                setData((prev) => ({
+                  ...prev,
+                  chatFlags: [
+                    {
+                      id: `flg-${Date.now().toString(36)}`,
+                      senderId: activeUser.id,
+                      senderName: activeUser.displayName,
+                      senderRole: effectiveRole,
+                      recipientId: 'loctransie-dispatch',
+                      recipientName,
+                      reasons,
+                      snippet,
+                      status: 'open' as const,
+                      createdAt: new Date().toISOString(),
+                    },
+                    ...(prev.chatFlags || []),
+                  ].slice(0, 100),
+                }));
+                appendAudit('Blocked PII in transport chat', recipientName, reasons.join(' '));
+              }}
+            />
           )}
 
           {section === 'canteen_wallet' && (
@@ -1547,6 +2129,7 @@ function SteamHubApp() {
                 showToast('Course progress updated.');
               }}
               onCreateCourse={(course) => {
+                if (!canAllocateCoursesOrModules(effectiveRole)) return;
                 const id = `crs-${Date.now().toString(36)}`;
                 setData((prev) => ({
                   ...prev,
@@ -1564,6 +2147,7 @@ function SteamHubApp() {
                 showToast(`Created course "${course.title}".`);
               }}
               onToggleCoursePublished={(courseId) => {
+                if (!canAllocateCoursesOrModules(effectiveRole)) return;
                 setData((prev) => ({
                   ...prev,
                   onlineCourses: prev.onlineCourses.map((c) =>
@@ -1586,6 +2170,13 @@ function SteamHubApp() {
               onScanAttendance={({ userId, cardCode, scanMethod }) => {
                 const target = data.users.find((u) => u.id === userId);
                 if (!target) return;
+                if (
+                  effectiveRole === 'teacher' &&
+                  target.id !== activeUser.id &&
+                  (target.role !== 'learner' || !isLearnerLinkedToActor('teacher', activeUser, target.id))
+                ) {
+                  return;
+                }
                 const now = new Date();
                 const dateStr = now.toISOString().slice(0, 10);
                 const hh = String(now.getHours()).padStart(2, '0');
@@ -1615,6 +2206,15 @@ function SteamHubApp() {
                 showToast(`${target.displayName} checked in at ${timeStr}.`);
               }}
               onClockOut={(recordId) => {
+                const targetLog = data.attendanceLogs.find((l) => l.id === recordId);
+                if (
+                  effectiveRole === 'teacher' &&
+                  targetLog &&
+                  targetLog.userId !== activeUser.id &&
+                  !isLearnerLinkedToActor('teacher', activeUser, targetLog.userId)
+                ) {
+                  return;
+                }
                 const now = new Date();
                 const outTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
                 setData((prev) => ({
@@ -1704,6 +2304,9 @@ function SteamHubApp() {
               effectiveRole={effectiveRole}
               scopedBranchId={scopedBranchId}
               onUpdateExam={(updated) => {
+                if (effectiveRole === 'teacher' && !isLearnerLinkedToActor('teacher', activeUser, updated.learnerId)) {
+                  return;
+                }
                 setData((prev) => {
                   const exists = prev.cbseExams.some((ex) => ex.id === updated.id);
                   return {
@@ -1728,6 +2331,9 @@ function SteamHubApp() {
               effectiveRole={effectiveRole}
               scopedBranchId={scopedBranchId}
               onAddRecord={(payload) => {
+                if (effectiveRole === 'teacher' && !isLearnerLinkedToActor('teacher', activeUser, payload.learnerId)) {
+                  return;
+                }
                 const id = `bh-${Date.now().toString(36)}`;
                 setData((prev) => ({
                   ...prev,
@@ -1758,19 +2364,25 @@ function SteamHubApp() {
             <UsersAdminView
               users={data.users}
               branches={data.branches}
+              customRoles={data.siteConfig.customRoles || []}
               scopedBranchId={scopedBranchId}
               apps={data.apps}
               availableCourses={data.siteConfig.customCourses?.length ? data.siteConfig.customCourses : [...COURSES]}
               activeUser={activeUser}
               effectiveRole={effectiveRole}
               onCreateUser={(payload) => {
+                if (!canAllocateLearners(effectiveRole)) return;
                 const id = `u-${Date.now().toString(36)}`;
+                const customMatch = payload.customRoleId
+                  ? data.siteConfig.customRoles?.find((cr) => cr.id === payload.customRoleId)
+                  : undefined;
                 const newUser: UserRecord = {
                   id,
                   username: payload.username,
                   displayName: payload.displayName,
                   email: payload.email,
                   role: payload.role,
+                  ...(payload.customRoleId ? { customRoleId: payload.customRoleId } : {}),
                   status: 'active',
                   region: payload.region,
                   branchId: payload.branchId || REGION_TO_BRANCH_ID[payload.region] || 'br-gn',
@@ -1786,19 +2398,56 @@ function SteamHubApp() {
                   createdAt: new Date().toISOString(),
                 };
                 setData((prev) => ({ ...prev, users: [newUser, ...prev.users] }));
-                appendAudit('Created user', newUser.displayName, `Assigned role ${ROLE_LABELS[newUser.role]} (${newUser.region}).`);
+                appendAudit(
+                  'Created user',
+                  newUser.displayName,
+                  `Assigned role ${customMatch ? customMatch.name : ROLE_LABELS[newUser.role]} (${newUser.region}).`
+                );
                 showToast(`Account created for ${newUser.displayName}.`);
               }}
-              onUpdateRole={(userId, role) => {
+              onUpdateRole={(userId, role, customRoleId) => {
+                if (!canAllocateLearners(effectiveRole)) return;
                 const target = data.users.find((u) => u.id === userId);
+                const customMatch = customRoleId
+                  ? data.siteConfig.customRoles?.find((cr) => cr.id === customRoleId)
+                  : undefined;
                 setData((prev) => ({
                   ...prev,
-                  users: prev.users.map((u) => (u.id === userId ? { ...u, role } : u)),
+                  users: prev.users.map((u) =>
+                    u.id === userId
+                      ? {
+                          ...u,
+                          role,
+                          customRoleId: customMatch ? customMatch.id : undefined,
+                          ...(customMatch
+                            ? {
+                                accessPolicy: {
+                                  allowedSections: customMatch.allowedSections,
+                                  canViewVideos: customMatch.canViewVideos,
+                                  canUseAssistant: customMatch.canUseAssistant,
+                                  canSaveOffline: customMatch.canSaveOffline,
+                                  canEditProfile: customMatch.canEditProfile,
+                                  notes: `Custom role: ${customMatch.name}`,
+                                },
+                              }
+                            : u.customRoleId
+                            ? { accessPolicy: undefined }
+                            : {}),
+                        }
+                      : u
+                  ),
                 }));
-                if (target) appendAudit('Changed role', target.displayName, `Updated role to ${ROLE_LABELS[role]}.`);
+                if (target) {
+                  appendAudit(
+                    'Changed role',
+                    target.displayName,
+                    `Updated role to ${customMatch ? `${customMatch.name} (${ROLE_LABELS[role]})` : ROLE_LABELS[role]}.`
+                  );
+                }
                 showToast('User role updated.');
               }}
               onToggleStatus={(userId) => {
+                if (!canAllocateLearners(effectiveRole)) return;
                 const target = data.users.find((u) => u.id === userId);
                 const nextStatus = target?.status === 'active' ? 'disabled' : 'active';
                 setData((prev) => ({
@@ -1811,6 +2460,7 @@ function SteamHubApp() {
                 showToast(`Account ${nextStatus}.`);
               }}
               onUpdateAccessPolicy={(userId, payload) => {
+                if (!canAllocateLearners(effectiveRole)) return;
                 const target = data.users.find((u) => u.id === userId);
                 setData((prev) => ({
                   ...prev,
@@ -1820,6 +2470,7 @@ function SteamHubApp() {
                           ...u,
                           courseIds: payload.courseIds,
                           appIds: payload.appIds,
+                          ...(payload.linkedLearnerIds ? { linkedLearnerIds: payload.linkedLearnerIds } : {}),
                           accessPolicy: payload.accessPolicy,
                         }
                       : u
@@ -1844,8 +2495,16 @@ function SteamHubApp() {
               groups={data.groups}
               users={data.users}
               activeUser={activeUser}
+              effectiveRole={effectiveRole}
               scopedBranchId={scopedBranchId}
               onSaveNotes={(groupId, notes) => {
+                const targetGroup = data.groups.find((g) => g.id === groupId);
+                if (
+                  effectiveRole === 'teacher' &&
+                  (!targetGroup || !targetGroup.memberIds.some((id) => isLearnerLinkedToActor('teacher', activeUser, id)))
+                ) {
+                  return;
+                }
                 setData((prev) => ({
                   ...prev,
                   groups: prev.groups.map((g) => (g.id === groupId ? { ...g, notes } : g)),
@@ -1854,6 +2513,13 @@ function SteamHubApp() {
                 showToast('Project notes saved.');
               }}
               onSendMessage={(groupId, text) => {
+                const targetGroup = data.groups.find((g) => g.id === groupId);
+                if (
+                  effectiveRole === 'teacher' &&
+                  (!targetGroup || !targetGroup.memberIds.some((id) => isLearnerLinkedToActor('teacher', activeUser, id)))
+                ) {
+                  return;
+                }
                 setData((prev) => ({
                   ...prev,
                   groups: prev.groups.map((g) =>
@@ -1880,10 +2546,22 @@ function SteamHubApp() {
           {section === 'meetings' && (
             <MeetingsView
               meetings={data.meetings}
+              users={data.users}
               activeUser={activeUser}
               effectiveRole={effectiveRole}
               scopedBranchId={scopedBranchId}
               onRequestMeeting={(payload) => {
+                if (
+                  effectiveRole === 'teacher' &&
+                  !data.users.some(
+                    (u) =>
+                      u.role === 'learner' &&
+                      u.displayName === payload.learnerName &&
+                      isLearnerLinkedToActor('teacher', activeUser, u.id)
+                  )
+                ) {
+                  return;
+                }
                 setData((prev) => ({
                   ...prev,
                   meetings: [
@@ -1935,9 +2613,69 @@ function SteamHubApp() {
             <MessagesView
               messages={data.messages}
               users={data.users}
+              groups={data.groups}
+              onlineCourses={data.onlineCourses}
+              liveClasses={data.liveClasses}
+              customRoles={data.siteConfig.customRoles}
+              activeCustomRoleId={customRolePreview}
               activeUser={activeUser}
+              effectiveRole={effectiveRole}
+              chatFlags={data.chatFlags || []}
+              moderationPolicy={data.siteConfig.chatModeration}
+              onFlagPiiAttempt={(recipientId, recipientName, reasons, snippet) => {
+                setData((prev) => ({
+                  ...prev,
+                  chatFlags: [
+                    {
+                      id: `flg-${Date.now().toString(36)}`,
+                      senderId: activeUser.id,
+                      senderName: activeUser.displayName,
+                      senderRole: effectiveRole,
+                      recipientId,
+                      recipientName,
+                      reasons,
+                      snippet,
+                      status: 'open' as const,
+                      createdAt: new Date().toISOString(),
+                    },
+                    ...(prev.chatFlags || []),
+                  ].slice(0, 100),
+                }));
+                appendAudit('Blocked PII in messages', recipientName, reasons.join(' '));
+              }}
+              onUpdateFlagStatus={(flagId, status) => {
+                setData((prev) => ({
+                  ...prev,
+                  chatFlags: (prev.chatFlags || []).map((f) =>
+                    f.id === flagId ? { ...f, status } : f
+                  ),
+                }));
+                showToast(`Flag marked ${status}.`);
+              }}
+              onUpdateModerationPolicy={(policy) => {
+                saveSiteConfig(
+                  {
+                    ...data.siteConfig,
+                    chatModeration: policy,
+                    updatedAt: new Date().toISOString(),
+                  },
+                  'Updated chat moderation policy'
+                );
+                showToast('Chat moderation policy saved.');
+              }}
               onSendMessage={(recipientId, subject, body) => {
                 const recipient = data.users.find((u) => u.id === recipientId);
+                if (effectiveRole === 'teacher' && recipient) {
+                  if (recipient.role === 'learner' && !isLearnerLinkedToActor('teacher', activeUser, recipient.id)) {
+                    return;
+                  }
+                  if (
+                    recipient.role === 'parent' &&
+                    !getLinkedLearnerIds(recipient).some((id) => isLearnerLinkedToActor('teacher', activeUser, id))
+                  ) {
+                    return;
+                  }
+                }
                 setData((prev) => ({
                   ...prev,
                   messages: [
@@ -2002,7 +2740,13 @@ function SteamHubApp() {
             />
           )}
 
-          {section === 'leaderboard' && <LeaderboardView users={data.users} />}
+          {section === 'leaderboard' && (
+            <LeaderboardView
+              users={data.users}
+              activeUser={activeUser}
+              effectiveRole={effectiveRole}
+            />
+          )}
 
           {section === 'notifications' && (
             <NotificationsView
@@ -2078,6 +2822,10 @@ function SteamHubApp() {
                 setSelectedCustomPageId(pageId);
                 handleNavigate('pages');
               }}
+              onOpenCustomModule={(moduleId) => {
+                setSelectedCustomModuleId(moduleId);
+                handleNavigate('custom_module');
+              }}
             />
           )}
 
@@ -2105,6 +2853,18 @@ function SteamHubApp() {
                     u.id === activeUser.id ? { ...u, ...updates } : u
                   ),
                 }));
+                if (hasServerAuth) {
+                  getAuthHeaders({ 'Content-Type': 'application/json' })
+                    .then((headers) =>
+                      fetch('/api/auth/profile', {
+                        method: 'PATCH',
+                        headers,
+                        credentials: 'same-origin',
+                        body: JSON.stringify(updates),
+                      })
+                    )
+                    .catch(() => {});
+                }
                 recordOfflineQueue('update_profile', 'Updated user profile', updates);
                 showToast('Profile updated.');
               }}

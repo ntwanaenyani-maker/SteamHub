@@ -9,6 +9,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Megaphone,
+  Upload,
   Video,
 } from 'lucide-react';
 import type {
@@ -22,7 +23,9 @@ import type {
   SchoolOrganization,
   UserRecord,
 } from '../types/steamhub';
-import { isAdminRole, isSafeActionTarget } from '../utils/rbac';
+import { isAdminRole, isSafeActionTarget, isSuperAdmin } from '../utils/rbac';
+import { uploadHomeImageFile } from '../lib/homeImageUpload';
+import { DEFAULT_BRAND_LOGO } from '../data/defaultSiteConfig';
 
 interface HomePageViewProps {
   siteConfig: PlatformSettings;
@@ -31,8 +34,10 @@ interface HomePageViewProps {
   activeUser: UserRecord;
   effectiveRole: RoleKey;
   availableSections: NavSection[];
+  hasServerAuth?: boolean;
   onNavigate: (section: NavSection) => void;
   onQuickSwitchTheme?: (theme: HomePageTheme) => void;
+  onConfigReplaced?: (nextConfig: PlatformSettings, auditLabel: string) => void;
 }
 
 const ACCENT_BUTTON: Record<AccentThemeKey, string> = {
@@ -69,9 +74,13 @@ export const HomePageView: React.FC<HomePageViewProps> = ({
   activeUser,
   effectiveRole,
   availableSections,
+  hasServerAuth = false,
   onNavigate,
   onQuickSwitchTheme,
+  onConfigReplaced,
 }) => {
+  const [replacingHero, setReplacingHero] = React.useState(false);
+  const [replaceError, setReplaceError] = React.useState<string | null>(null);
   const schoolHome =
     activeSchool && activeSchool.id !== 'sch-steam4kids' ? activeSchool.customHomePage : undefined;
   const homePage = schoolHome
@@ -89,6 +98,30 @@ export const HomePageView: React.FC<HomePageViewProps> = ({
 
   const isMidnight = homePage.theme === 'midnight';
   const canAdmin = isAdminRole(effectiveRole);
+  const canReplaceImages = isSuperAdmin(effectiveRole) && Boolean(onConfigReplaced) && !schoolHome;
+
+  const handleHeroUpload = async (file: File | undefined) => {
+    if (!file || !onConfigReplaced || !canReplaceImages) return;
+    setReplaceError(null);
+    setReplacingHero(true);
+    try {
+      const result = await uploadHomeImageFile(file, 'hero', hasServerAuth);
+      const nextConfig: PlatformSettings = result.config || {
+        ...siteConfig,
+        homePage: {
+          ...siteConfig.homePage,
+          heroImageUrl: result.imageUrl,
+          updatedAt: new Date().toISOString(),
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      onConfigReplaced(nextConfig, 'Replaced Home Page hero image');
+    } catch (err) {
+      setReplaceError(err instanceof Error ? err.message : 'Unable to replace Home Page image.');
+    } finally {
+      setReplacingHero(false);
+    }
+  };
   const linkedExternalSite =
     activeSchool?.websiteMode === 'external_link' && isSafeActionTarget(activeSchool.externalWebsiteUrl)
       ? activeSchool.externalWebsiteUrl
@@ -184,6 +217,24 @@ export const HomePageView: React.FC<HomePageViewProps> = ({
               </div>
             )}
 
+            {canReplaceImages && (
+              <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer">
+                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                {replacingHero ? 'Uploading…' : 'Upload & replace image'}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="sr-only"
+                  disabled={replacingHero}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    void handleHeroUpload(file);
+                  }}
+                />
+              </label>
+            )}
+
             <button
               type="button"
               onClick={() => onNavigate('settings')}
@@ -193,6 +244,14 @@ export const HomePageView: React.FC<HomePageViewProps> = ({
               Edit Home Page
             </button>
           </div>
+          {replaceError && (
+            <div
+              role="alert"
+              className="w-full rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs font-medium text-red-700 dark:text-red-300"
+            >
+              {replaceError}
+            </div>
+          )}
         </div>
       )}
 
@@ -213,17 +272,38 @@ export const HomePageView: React.FC<HomePageViewProps> = ({
               : ''
           }`}
         >
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                onNavigate('home');
+                if (typeof window !== 'undefined') {
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }
+              }}
+              aria-label={`Go to ${siteConfig.brandName} Home Page`}
+              className="inline-flex items-center gap-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40 cursor-pointer"
+            >
+              <img
+                src={siteConfig.brandLogoUrl || DEFAULT_BRAND_LOGO}
+                alt={siteConfig.brandName}
+                referrerPolicy="no-referrer"
+                className="h-11 w-auto max-w-[200px] object-contain"
+              />
+            </button>
+            <div className="flex items-center gap-2 text-xs font-semibold tracking-wider uppercase">
+              <span className={isMidnight ? 'text-sky-300' : ACCENT_TEXT[siteConfig.accentColor]}>
+                {homePage.eyebrow || siteConfig.brandName}
+              </span>
+              <span className={isMidnight ? 'text-slate-500' : 'text-slate-400'}>·</span>
+              <span className={isMidnight ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'}>
+                {siteConfig.organizationTagline}
+              </span>
+            </div>
+          </div>
+
           <div className="grid lg:grid-cols-12 gap-8 items-center">
             <div className="lg:col-span-7 space-y-5">
-              <div className="flex items-center gap-2 text-xs font-semibold tracking-wider uppercase">
-                <span className={isMidnight ? 'text-sky-300' : ACCENT_TEXT[siteConfig.accentColor]}>
-                  {homePage.eyebrow || siteConfig.brandName}
-                </span>
-                <span className={isMidnight ? 'text-slate-500' : 'text-slate-400'}>·</span>
-                <span className={isMidnight ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'}>
-                  {siteConfig.organizationTagline}
-                </span>
-              </div>
 
               <h1
                 className={`text-3xl sm:text-4xl lg:text-[44px] font-bold tracking-tight leading-[1.08] ${
@@ -282,16 +362,35 @@ export const HomePageView: React.FC<HomePageViewProps> = ({
                 <img
                   src={homePage.heroImageUrl}
                   alt={homePage.headline}
+                  referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
+                {canReplaceImages && (
+                  <label className="absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-900 text-white px-2.5 py-1.5 text-[11px] font-semibold backdrop-blur-xs cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    {replacingHero ? 'Uploading…' : 'Replace image'}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="sr-only"
+                      disabled={replacingHero}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        void handleHeroUpload(file);
+                      }}
+                    />
+                  </label>
+                )}
                 <div
                   className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-slate-950/75 to-transparent flex items-end justify-between p-4 text-xs text-white"
                 >
                   <span className="font-medium truncate">
-                    {siteConfig.brandName} · {isMidnight ? 'Midnight Lab Theme' : 'Editorial Studio Theme'}
+                    {homePage.heroImageCaption ||
+                      `${siteConfig.brandName} · ${isMidnight ? 'Midnight Lab Theme' : 'Editorial Studio Theme'}`}
                   </span>
                   <span className="font-mono text-[11px] text-slate-200 shrink-0">
-                    Protected workspace
+                    {homePage.heroImageBadge || 'Protected workspace'}
                   </span>
                 </div>
               </div>
@@ -340,14 +439,14 @@ export const HomePageView: React.FC<HomePageViewProps> = ({
                   isMidnight ? 'text-white' : 'text-slate-900 dark:text-slate-100'
                 }`}
               >
-                Featured learning highlights
+                {homePage.sectionsHeading || 'Featured learning highlights'}
               </h2>
               <span
                 className={`text-xs font-mono tabular-nums ${
                   isMidnight ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                0{visibleSections.length} sections live
+                {String(visibleSections.length).padStart(2, '0')} {homePage.sectionsCountSuffix || 'sections live'}
               </span>
             </div>
 
@@ -424,14 +523,15 @@ export const HomePageView: React.FC<HomePageViewProps> = ({
                     isMidnight ? 'text-white' : 'text-slate-900 dark:text-slate-100'
                   }`}
                 >
-                  Stream-only video modules
+                  {homePage.videosHeading || 'Stream-only video modules'}
                 </h2>
                 <p
                   className={`text-xs mt-0.5 ${
                     isMidnight ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
-                  View directly inside SteamHub with download lock and watermark protection.
+                  {homePage.videosSubheading ||
+                    'View directly inside SteamHub with download lock and watermark protection.'}
                 </p>
               </div>
               <button
@@ -441,7 +541,7 @@ export const HomePageView: React.FC<HomePageViewProps> = ({
                   isMidnight ? 'text-sky-300' : ACCENT_TEXT[siteConfig.accentColor]
                 }`}
               >
-                Open content library
+                {homePage.videosCtaLabel || 'Open content library'}
               </button>
             </div>
 
@@ -486,7 +586,7 @@ export const HomePageView: React.FC<HomePageViewProps> = ({
           }`}
         >
           <span>{homePage.footerNote}</span>
-          <span>Support · {siteConfig.supportEmail}</span>
+          <span>{homePage.footerSupportText || `Support · ${siteConfig.supportEmail}`}</span>
         </footer>
       </div>
     </div>

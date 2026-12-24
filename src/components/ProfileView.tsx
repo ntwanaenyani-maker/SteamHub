@@ -23,13 +23,11 @@ interface ProfileViewProps {
   twoFactorAddonEnabled?: boolean;
   twoFactorPolicy?: TwoFactorPolicy;
   onUpdateProfile: (updates: {
-    displayName: string;
+    nickname: string;
     bio: string;
     region: Exclude<RegionName, 'All Regions'>;
     avatarEmoji: string;
     avatarUrl?: string;
-    twoFactorEnabled?: boolean;
-    twoFactorMethod?: 'totp' | 'email';
   }) => void;
 }
 
@@ -48,12 +46,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onUpdateProfile,
 }) => {
   const isOnline = useOnlineStatus();
-  const [displayName, setDisplayName] = useState(activeUser.displayName);
+  const [displayName] = useState(activeUser.displayName);
+  const [nickname, setNickname] = useState(activeUser.nickname || '');
   const [bio, setBio] = useState(activeUser.bio || '');
   const [region, setRegion] = useState<Exclude<RegionName, 'All Regions'>>(activeUser.region);
   const [avatarEmoji, setAvatarEmoji] = useState(activeUser.avatarEmoji || '⭐');
   const [avatarUrl, setAvatarUrl] = useState<string | undefined>(activeUser.avatarUrl);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+
+  // Password change state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [passwordMsg, setPasswordMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // 2FA management state
   const [totpEnabled, setTotpEnabled] = useState(Boolean(activeUser.twoFactorEnabled && activeUser.twoFactorMethod === 'totp'));
@@ -68,7 +73,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const canSaveOffline = activeUser.accessPolicy?.canSaveOffline !== false;
 
   useEffect(() => {
-    setDisplayName(activeUser.displayName);
+    setNickname(activeUser.nickname || '');
     setBio(activeUser.bio || '');
     setRegion(activeUser.region);
     setAvatarEmoji(activeUser.avatarEmoji || '⭐');
@@ -76,7 +81,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     loadOfflineAvatarDataUrl(activeUser.id).then((local) => {
       if (local) setAvatarUrl(local);
     });
-  }, [activeUser.id, activeUser.displayName, activeUser.bio, activeUser.region, activeUser.avatarEmoji, activeUser.avatarUrl]);
+  }, [activeUser.id, activeUser.nickname, activeUser.bio, activeUser.region, activeUser.avatarEmoji, activeUser.avatarUrl]);
 
   useEffect(() => {
     if (!hasServerAuth || !twoFactorAddonEnabled) return;
@@ -198,11 +203,44 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     reader.readAsDataURL(file);
   };
 
+  const handlePasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordMsg(null);
+    if (newPassword !== confirmNewPassword) {
+      setPasswordMsg({ ok: false, text: 'New passwords do not match.' });
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPasswordMsg({ ok: false, text: 'Password must be at least 6 characters.' });
+      return;
+    }
+    try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const resp = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const d = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setPasswordMsg({ ok: false, text: d.error || 'Failed to update password.' });
+        return;
+      }
+      setPasswordMsg({ ok: true, text: 'Password successfully updated.' });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+    } catch {
+      setPasswordMsg({ ok: false, text: 'Network error updating password.' });
+    }
+  };
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEditProfile || !displayName.trim()) return;
+    if (!canEditProfile) return;
     onUpdateProfile({
-      displayName: displayName.trim(),
+      nickname: nickname.trim(),
       bio: bio.trim(),
       region,
       avatarEmoji,
@@ -294,18 +332,37 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
           <div className="grid sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="prof-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Display name
+              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Full name (Locked)
+              </span>
+              <div className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 px-3 py-2 text-sm text-slate-700 dark:text-slate-300 flex items-center justify-between">
+                <span className="font-medium truncate">{activeUser.displayName}</span>
+                <span className="shrink-0 text-xs text-amber-700 dark:text-amber-400 flex items-center gap-1">
+                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                  Locked
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                Full name cannot be changed by users.
+              </p>
+            </div>
+            <div>
+              <label htmlFor="prof-nickname" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Nickname / Preferred name
               </label>
               <input
-                id="prof-name"
-                required
+                id="prof-nickname"
                 disabled={!canEditProfile}
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
+                value={nickname}
+                onChange={(e) => setNickname(e.target.value)}
+                placeholder="Enter nickname"
+                maxLength={60}
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 disabled:opacity-60"
               />
             </div>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor="prof-region" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Regional hub
@@ -322,21 +379,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 ))}
               </select>
             </div>
-          </div>
-
-          <div>
-            <label htmlFor="prof-bio" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Short bio
-            </label>
-            <textarea
-              id="prof-bio"
-              rows={3}
-              disabled={!canEditProfile}
-              value={bio}
-              onChange={(e) => setBio(e.target.value)}
-              maxLength={300}
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 disabled:opacity-60"
-            />
+            <div>
+              <label htmlFor="prof-bio" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Short bio
+              </label>
+              <input
+                id="prof-bio"
+                disabled={!canEditProfile}
+                value={bio}
+                onChange={(e) => setBio(e.target.value)}
+                maxLength={200}
+                placeholder="Brief intro..."
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 disabled:opacity-60"
+              />
+            </div>
           </div>
 
           {savedMsg && (
@@ -353,8 +409,61 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           )}
         </form>
 
-        {/* Preferences & Offline card */}
+        {/* Change Password & Preferences card */}
         <div className="lg:col-span-5 space-y-5">
+          {hasServerAuth && (
+            <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-4">
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#3B5BDB]" aria-hidden="true" />
+                Change Password
+              </h2>
+              <form onSubmit={handlePasswordChange} className="space-y-3 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Current Password</label>
+                  <input
+                    type="password"
+                    required
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">New Password (min 6 chars)</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Confirm New Password</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                {passwordMsg && (
+                  <p className={`font-semibold ${passwordMsg.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
+                    {passwordMsg.text}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  className="w-full py-2 rounded-lg bg-slate-800 dark:bg-slate-700 hover:bg-slate-900 text-white font-semibold cursor-pointer"
+                >
+                  Update Password
+                </button>
+              </form>
+            </section>
+          )}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-4">
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
               Display & alerts

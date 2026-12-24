@@ -94,6 +94,13 @@ export function loadWorkspaceState(): AppStateData {
           : seed.activityTimeline,
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : seed.auditLogs,
       offlineQueue: Array.isArray(parsed.offlineQueue) ? parsed.offlineQueue : [],
+      transportStudents: Array.isArray(parsed.transportStudents) ? parsed.transportStudents : undefined,
+      absenceRequests: Array.isArray(parsed.absenceRequests) ? parsed.absenceRequests : [],
+      chatFlags: Array.isArray(parsed.chatFlags) ? parsed.chatFlags : [],
+      onboardingProgress:
+        parsed.onboardingProgress && typeof parsed.onboardingProgress === 'object'
+          ? parsed.onboardingProgress
+          : {},
       siteConfig: parsed.siteConfig
         ? {
             ...seed.siteConfig,

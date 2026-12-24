@@ -33,6 +33,8 @@ import {
   pgIsUserRevoked,
   pgListHubApps,
   pgListUsers,
+  pgUpdateUserPassword,
+  pgUpdateUserProfile,
   pgUpdateUserStatus,
   pgUpsertHubApp,
   pingTiDbPg,
@@ -45,6 +47,11 @@ import {
 import { askRoleScopedAssistant, type AssistantChatTurn } from './server/geminiAssistant.ts';
 import { verifyFirebaseIdToken } from './server/firebaseVerify.ts';
 import { loadServerSiteConfig, saveServerSiteConfig } from './server/siteStore.ts';
+import {
+  isValidHomeImageSlot,
+  resolveHomeImageFile,
+  saveUploadedHomeImage,
+} from './server/homeImageStore.ts';
 import {
   deleteProtectedVideo,
   getProtectedVideo,
@@ -109,6 +116,7 @@ interface ServerUserRecord {
   uid: string;
   username: string;
   displayName: string;
+  nickname?: string;
   email: string;
   passwordHash: string;
   role: RoleKey;
@@ -244,11 +252,12 @@ function findUserByIdentifier(identifier: string): ServerUserRecord | undefined 
   return undefined;
 }
 
-function publicUser(rec: ServerUserRecord) {
+function publicUser(rec: Omit<ServerUserRecord, 'passwordHash'> & { passwordHash?: string }) {
   return {
     uid: rec.uid,
     username: rec.username,
     displayName: rec.displayName,
+    ...(rec.nickname ? { nickname: rec.nickname } : {}),
     email: rec.email,
     role: rec.role,
     region: rec.region,
@@ -914,6 +923,100 @@ async function startServer() {
     return res.json({ user: publicUser(rec) });
   });
 
+  app.patch('/api/auth/profile', verifySameOriginRequest, requireAuth, async (req: AuthedRequest, res) => {
+    const actor = req.sessionUser!;
+    const rawNickname = typeof req.body?.nickname === 'string' ? req.body.nickname.trim().slice(0, 60) : undefined;
+    const rawRegion = String(req.body?.region || actor.region) as Region;
+    const nextRegion = VALID_REGIONS.has(rawRegion) ? rawRegion : actor.region;
+    // Full name (displayName) is strictly immutable for non-admin self-updates
+    if (isTiDbPgReady()) {
+      try {
+        const updatedPg = await pgUpdateUserProfile(actor.uid, {
+          nickname: rawNickname ?? null,
+          region: nextRegion,
+        });
+        if (updatedPg) {
+          const localRec = users.get(updatedPg.username);
+          if (localRec) {
+            localRec.nickname = updatedPg.nickname;
+            localRec.region = updatedPg.region;
+          }
+          return res.json({ user: publicUser(updatedPg) });
+        }
+      } catch {
+        // Fall through cleanly to in-memory store
+      }
+    }
+    const localRec = findUserByIdentifier(actor.username) || [...users.values()].find((u) => u.uid === actor.uid);
+    if (localRec) {
+      if (rawNickname !== undefined) {
+        localRec.nickname = rawNickname || undefined;
+      }
+      localRec.region = nextRegion;
+      return res.json({ user: publicUser(localRec) });
+    }
+    return res.json({
+      user: {
+        uid: actor.uid,
+        username: actor.username,
+        displayName: actor.displayName,
+        ...(rawNickname ? { nickname: rawNickname } : {}),
+        email: actor.email,
+        role: actor.role,
+        region: nextRegion,
+        status: 'active' as const,
+      },
+    });
+  });
+
+  app.post('/api/auth/change-password', verifySameOriginRequest, rateLimitAuth, requireAuth, async (req: AuthedRequest, res) => {
+    const actor = req.sessionUser!;
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newPassword = String(req.body?.newPassword || '');
+
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ error: 'Enter both your current password and your new password.' });
+    }
+    if (newPassword.length < 8 || newPassword.length > 200) {
+      return res.status(400).json({ error: 'New password must be between 8 and 200 characters.' });
+    }
+    if (currentPassword === newPassword) {
+      return res.status(400).json({ error: 'Choose a new password that differs from your current password.' });
+    }
+
+    if (isTiDbPgReady()) {
+      try {
+        const pgUser = await pgFindUserByIdentifier(actor.username);
+        if (pgUser) {
+          if (!verifyPassword(currentPassword, pgUser.passwordHash)) {
+            return res.status(401).json({ error: 'Current password is incorrect.' });
+          }
+          const nextHash = hashPassword(newPassword);
+          await pgUpdateUserPassword(pgUser.uid, nextHash);
+          const localRec = users.get(pgUser.username);
+          if (localRec) localRec.passwordHash = nextHash;
+          res.setHeader('Cache-Control', 'no-store');
+          return res.json({ ok: true, message: 'Password updated cleanly.' });
+        }
+      } catch {
+        // Fall through to local registry if PG transient error
+      }
+    }
+
+    const localRec = findUserByIdentifier(actor.username) || [...users.values()].find((u) => u.uid === actor.uid);
+    if (!localRec) {
+      return res.status(400).json({
+        error: 'Google Workspace / Firebase accounts manage their password via Google Security Settings.',
+      });
+    }
+    if (!verifyPassword(currentPassword, localRec.passwordHash)) {
+      return res.status(401).json({ error: 'Current password is incorrect.' });
+    }
+    localRec.passwordHash = hashPassword(newPassword);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true, message: 'Password updated cleanly.' });
+  });
+
   app.post('/api/auth/logout', (_req, res) => {
     res.clearCookie(SESSION_COOKIE, {
       httpOnly: true,
@@ -1094,10 +1197,28 @@ async function startServer() {
     const existing = loadServerSiteConfig();
     const payload = { ...(req.body as Record<string, unknown>) };
 
-    // Only Super Administrators may toggle Super-Admin feature modules, alter 2FA policy, or change SaaS pricing
+    // Only Super Administrators may toggle Super-Admin feature modules, alter 2FA/infrastructure policy, change SaaS pricing, edit custom roles/modules, or replace Logo/Home/Login images
     if (req.sessionUser!.role !== 'super_admin') {
       payload.twoFactor = existing.twoFactor;
       payload.pricing = existing.pricing;
+      payload.infrastructure = existing.infrastructure;
+      payload.customModules = existing.customModules;
+      payload.brandLogoUrl = existing.brandLogoUrl;
+      payload.customRoles = existing.customRoles;
+      if (payload.homePage && typeof payload.homePage === 'object') {
+        payload.homePage = {
+          ...(payload.homePage as Record<string, unknown>),
+          heroImageUrl: existing.homePage.heroImageUrl,
+          editorialThemeImageUrl: existing.homePage.editorialThemeImageUrl,
+          midnightThemeImageUrl: existing.homePage.midnightThemeImageUrl,
+        };
+      }
+      if (payload.loginPage && typeof payload.loginPage === 'object') {
+        payload.loginPage = {
+          ...(payload.loginPage as Record<string, unknown>),
+          showcaseImageUrl: existing.loginPage.showcaseImageUrl,
+        };
+      }
       if (Array.isArray(payload.addons)) {
         const superMap = new Map(
           existing.addons.filter((a) => a.superAdminOnly).map((a) => [a.id, a])
@@ -1120,6 +1241,114 @@ async function startServer() {
 
     const updated = saveServerSiteConfig(payload);
     return res.json({ config: updated });
+  });
+
+  app.post(
+    '/api/site-config/home-image',
+    verifySameOriginRequest,
+    requireAuth,
+    (req: AuthedRequest, res, next) => {
+      if (req.sessionUser?.role !== 'super_admin') {
+        return res.status(403).json({ error: 'Only Super Administrators can upload or replace platform images.' });
+      }
+      return next();
+    },
+    express.raw({
+      type: ['image/png', 'image/jpeg', 'image/webp', 'application/octet-stream'],
+      limit: '5mb',
+    }),
+    (req: AuthedRequest, res) => {
+      const slot = String(req.headers['x-image-slot'] || 'hero').trim();
+      if (!isValidHomeImageSlot(slot)) {
+        return res.status(400).json({ error: 'Invalid target image slot.' });
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.length < 12) {
+        return res.status(400).json({ error: 'Select a valid PNG, JPEG, or WebP image (up to 5 MB).' });
+      }
+
+      const existing = loadServerSiteConfig();
+      const previousUrl =
+        slot === 'brand_logo'
+          ? existing.brandLogoUrl
+          : slot === 'editorial'
+          ? existing.homePage.editorialThemeImageUrl
+          : slot === 'midnight'
+          ? existing.homePage.midnightThemeImageUrl
+          : slot === 'flagship'
+          ? existing.homePage.flagshipThemeImageUrl
+          : slot === 'login_showcase'
+          ? existing.loginPage.showcaseImageUrl
+          : slot === 'home_gallery'
+          ? undefined
+          : existing.homePage.heroImageUrl;
+
+      try {
+        const saved = saveUploadedHomeImage({ slot, buffer: req.body, previousUrl });
+        if (slot === 'home_gallery') {
+          return res.json({
+            imageUrl: saved.imageUrl,
+            mimeType: saved.mimeType,
+            sizeBytes: saved.sizeBytes,
+          });
+        }
+        const nextHome = { ...existing.homePage };
+        const nextLogin = { ...existing.loginPage };
+        let nextBrandLogo = existing.brandLogoUrl;
+
+        if (slot === 'brand_logo') {
+          nextBrandLogo = saved.imageUrl;
+        } else if (slot === 'hero') {
+          nextHome.heroImageUrl = saved.imageUrl;
+        } else if (slot === 'editorial') {
+          nextHome.editorialThemeImageUrl = saved.imageUrl;
+          if (nextHome.theme === 'editorial') {
+            nextHome.heroImageUrl = saved.imageUrl;
+          }
+        } else if (slot === 'midnight') {
+          nextHome.midnightThemeImageUrl = saved.imageUrl;
+          if (nextHome.theme === 'midnight') {
+            nextHome.heroImageUrl = saved.imageUrl;
+          }
+        } else if (slot === 'flagship') {
+          nextHome.flagshipThemeImageUrl = saved.imageUrl;
+          if (nextHome.theme === 'flagship_landing') {
+            nextHome.heroImageUrl = saved.imageUrl;
+          }
+        } else if (slot === 'login_showcase') {
+          nextLogin.showcaseImageUrl = saved.imageUrl;
+        }
+
+        const updated = saveServerSiteConfig({
+          ...existing,
+          brandLogoUrl: nextBrandLogo,
+          homePage: nextHome,
+          loginPage: nextLogin,
+        });
+        return res.status(201).json({
+          imageUrl: saved.imageUrl,
+          mimeType: saved.mimeType,
+          sizeBytes: saved.sizeBytes,
+          config: updated,
+        });
+      } catch (err) {
+        return res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to save uploaded image.',
+        });
+      }
+    }
+  );
+
+  app.get('/api/media/home/:filename', (req, res) => {
+    const filename = String(req.params.filename || '').trim();
+    const resolved = resolveHomeImageFile(filename);
+    if (!resolved || !fs.existsSync(resolved.filePath)) {
+      return res.status(404).json({ error: 'Image not found.' });
+    }
+    res.setHeader('Content-Type', resolved.mimeType);
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.sendFile(resolved.filePath);
   });
 
   // Institutional Multi-School Signup, Paid Feature Management, Branch Allocation & Home Page / Website Linking
@@ -1523,13 +1752,15 @@ async function startServer() {
   function rateLimitAssistant(req: Request, res: Response, next: NextFunction) {
     const key = req.ip || 'unknown';
     const now = Date.now();
+    const cfgLimit = loadServerSiteConfig().infrastructure?.apiRateLimitPerMinute;
+    const maxPerMinute = typeof cfgLimit === 'number' && cfgLimit >= 30 ? cfgLimit : 120;
     const entry = assistantAttempts.get(key);
     if (!entry || entry.resetAt < now) {
       assistantAttempts.set(key, { count: 1, resetAt: now + 60 * 1000 });
       return next();
     }
-    if (entry.count >= 20) {
-      return res.status(429).json({ error: 'Too many assistant messages. Please wait a minute.' });
+    if (entry.count >= maxPerMinute) {
+      return res.status(429).json({ error: 'Rate limit exceeded. Please wait a minute before retrying.' });
     }
     entry.count += 1;
     next();
@@ -1728,6 +1959,28 @@ async function startServer() {
       return res.json({ plan: result.plan });
     }
   );
+
+  // Super Admin Infrastructure Snapshot Export (never includes API secrets or password hashes)
+  app.get('/api/admin/infrastructure/export', requireAuth, (req: AuthedRequest, res) => {
+    if (req.sessionUser?.role !== 'super_admin') {
+      return res.status(403).json({ error: 'Only Super Administrators can export infrastructure snapshots.' });
+    }
+    const siteCfg = loadServerSiteConfig();
+    if (siteCfg.infrastructure && !siteCfg.infrastructure.featureFlags.enableAuditExport) {
+      return res.status(403).json({ error: 'Audit & snapshot export is currently disabled in Infrastructure flags.' });
+    }
+    const schoolsCount = loadSchoolsStore().length;
+    const hubAppsCount = getAllHubAppEntries().length;
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Disposition', 'attachment; filename="steamhub-infrastructure-snapshot.json"');
+    return res.json({
+      exportedAt: new Date().toISOString(),
+      environmentLabel: siteCfg.infrastructure?.environmentLabel || 'Production',
+      schoolsCount,
+      hubAppsCount,
+      siteConfig: siteCfg,
+    });
+  });
 
   // Mount Vite middleware in development, static dist in production
   if (!isProd) {

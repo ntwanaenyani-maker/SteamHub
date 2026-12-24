@@ -1,19 +1,42 @@
-import React, { useState } from 'react';
-import { FileSpreadsheet, Download, CheckCircle2, Award, Printer, Building2 } from 'lucide-react';
-import type { UserRecord, SchoolOrganization } from '../types/steamhub';
+import React, { useMemo, useState } from 'react';
+import { FileSpreadsheet, Download, CheckCircle2 } from 'lucide-react';
+import type { UserRecord, SchoolOrganization, RoleKey } from '../types/steamhub';
+import { isLearnerLinkedToActor } from '../utils/rbac';
 
 interface ReportCardsViewProps {
   activeUser: UserRecord | null;
   activeSchool: SchoolOrganization | null;
+  users?: UserRecord[];
+  effectiveRole?: RoleKey;
 }
 
-export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ activeUser, activeSchool }) => {
-  const [selectedStudent, setSelectedStudent] = useState('Ava Mokoena');
+export const ReportCardsView: React.FC<ReportCardsViewProps> = ({
+  activeUser,
+  activeSchool,
+  users = [],
+  effectiveRole,
+}) => {
+  const actorRole = effectiveRole || activeUser?.role || 'admin';
+  const students = useMemo(() => {
+    const learnerUsers = users.filter((u) => u.role === 'learner');
+    if (learnerUsers.length > 0) {
+      const filtered =
+        actorRole === 'teacher' || actorRole === 'parent'
+          ? learnerUsers.filter((u) => isLearnerLinkedToActor(actorRole, activeUser, u.id))
+          : actorRole === 'learner' && activeUser
+          ? learnerUsers.filter((u) => u.id === activeUser.id)
+          : learnerUsers;
+      return filtered.map((u) => u.displayName);
+    }
+    return ['Ava Mokoena', 'Khumalo Dlamini', 'Zola Mthembu', 'Thabo Naidoo'];
+  }, [users, actorRole, activeUser]);
+
+  const [selectedStudent, setSelectedStudent] = useState(students[0] || '');
   const [selectedTerm, setSelectedTerm] = useState('Term 3 (2026)');
   const [generating, setGenerating] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const students = ['Ava Mokoena', 'Khumalo Dlamini', 'Zola Mthembu', 'Thabo Naidoo'];
+  const activeStudent = students.includes(selectedStudent) ? selectedStudent : students[0] || '';
   const grades = [
     { subject: 'Mathematics (CBSE)', score: 92, grade: 'A1', comment: 'Exceptional mathematical reasoning & algebraic problem solving.' },
     { subject: 'Science & STEAM Lab', score: 95, grade: 'A1', comment: 'Outstanding practical experiments and robotics assembly.' },
@@ -27,7 +50,7 @@ export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ activeUser, ac
     setNotice(null);
     setTimeout(() => {
       setGenerating(false);
-      setNotice(`Official signed PDF report card for ${selectedStudent} (${selectedTerm}) generated successfully and ready for parent download!`);
+      setNotice(`Official signed PDF report card for ${activeStudent || 'student'} (${selectedTerm}) generated successfully and ready for parent download!`);
     }, 800);
   };
 
@@ -65,15 +88,19 @@ export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ activeUser, ac
             </label>
             <select
               id="rc-stud"
-              value={selectedStudent}
+              value={activeStudent}
               onChange={(e) => setSelectedStudent(e.target.value)}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
             >
-              {students.map((st) => (
-                <option key={st} value={st}>
-                  {st}
-                </option>
-              ))}
+              {students.length === 0 ? (
+                <option value="">No linked learners assigned</option>
+              ) : (
+                students.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))
+              )}
             </select>
           </div>
 
@@ -116,7 +143,7 @@ export const ReportCardsView: React.FC<ReportCardsViewProps> = ({ activeUser, ac
             <div>
               <span className="text-[11px] font-mono text-slate-400">{selectedTerm}</span>
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                {selectedStudent} · Official Academic Transcript
+                {activeStudent || 'No linked student'} · Official Academic Transcript
               </h2>
             </div>
             <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">

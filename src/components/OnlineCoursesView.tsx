@@ -18,7 +18,14 @@ import type {
   RoleKey,
   UserRecord,
 } from '../types/steamhub';
-import { formatZar, isAddonEnabled, isAdminRole, resolveUserBranchId } from '../utils/rbac';
+import {
+  canAllocateCoursesOrModules,
+  formatZar,
+  isAddonEnabled,
+  isCourseAssignedToTeacher,
+  isLearnerLinkedToActor,
+  resolveUserBranchId,
+} from '../utils/rbac';
 import { ProtectedVideoPlayer } from './ProtectedVideoPlayer';
 
 interface OnlineCoursesViewProps {
@@ -82,7 +89,8 @@ export const OnlineCoursesView: React.FC<OnlineCoursesViewProps> = ({
   onCreateCourse,
   onToggleCoursePublished,
 }) => {
-  const canAuthor = isAdminRole(effectiveRole) || effectiveRole === 'teacher';
+  const canManageCourses = canAllocateCoursesOrModules(effectiveRole);
+  const isTeacher = effectiveRole === 'teacher';
   const [tab, setTab] = useState<'catalog' | 'builder' | 'reports'>('catalog');
   const [selectedCourseId, setSelectedCourseId] = useState<string>(courses[0]?.id || '');
   const [activeLessonId, setActiveLessonId] = useState<string>('');
@@ -105,13 +113,16 @@ export const OnlineCoursesView: React.FC<OnlineCoursesViewProps> = ({
   const visibleCourses = useMemo(
     () =>
       courses.filter((c) => {
-        if (!canAuthor && !c.published) return false;
+        if (!canManageCourses && !c.published) return false;
         if (scopedBranchId !== 'all' && c.branchId !== 'all' && c.branchId !== scopedBranchId) {
+          return false;
+        }
+        if (isTeacher && !isCourseAssignedToTeacher('teacher', activeUser, c.title, c.category, c.instructorName)) {
           return false;
         }
         return true;
       }),
-    [courses, canAuthor, scopedBranchId]
+    [courses, canManageCourses, isTeacher, activeUser, scopedBranchId]
   );
 
   const activeCourse =
@@ -126,27 +137,43 @@ export const OnlineCoursesView: React.FC<OnlineCoursesViewProps> = ({
     allLessons.find((l) => l.id === activeLessonId) || allLessons[0] || null;
 
   const enrollment = activeCourse?.enrollments.find((e) => e.userId === activeUser.id);
-  const isEnrolled = Boolean(enrollment) || canAuthor;
+  const isEnrolled = Boolean(enrollment) || canManageCourses || isTeacher;
   const completedIds = enrollment?.completedLessonIds || [];
   const progressPct =
     allLessons.length > 0 ? Math.round((completedIds.length / allLessons.length) * 100) : 0;
 
+  const reportEnrollmentsForCourse = (course: OnlineCourse) =>
+    isTeacher
+      ? course.enrollments.filter((e) => isLearnerLinkedToActor('teacher', activeUser, e.userId))
+      : course.enrollments;
+
   const totalRevenue = useMemo(
     () =>
-      visibleCourses.reduce(
-        (sum, c) => sum + c.enrollments.reduce((es, e) => es + e.paidAmountZar, 0),
-        0
-      ),
-    [visibleCourses]
+      canManageCourses
+        ? visibleCourses.reduce(
+            (sum, c) => sum + c.enrollments.reduce((es, e) => es + e.paidAmountZar, 0),
+            0
+          )
+        : 0,
+    [visibleCourses, canManageCourses]
   );
 
   const totalEnrollments = useMemo(
-    () => visibleCourses.reduce((sum, c) => sum + c.enrollments.length, 0),
-    [visibleCourses]
+    () =>
+      visibleCourses.reduce(
+        (sum, c) =>
+          sum +
+          (isTeacher
+            ? c.enrollments.filter((e) => isLearnerLinkedToActor('teacher', activeUser, e.userId)).length
+            : c.enrollments.length),
+        0
+      ),
+    [visibleCourses, isTeacher, activeUser]
   );
 
   const handleBuilderSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageCourses) return;
     if (!title.trim() || !lessonTitle.trim()) return;
     const lessonId = `les-${Date.now().toString(36)}`;
     onCreateCourse({
@@ -316,31 +343,31 @@ export const OnlineCoursesView: React.FC<OnlineCoursesViewProps> = ({
           >
             Course Player & Catalog
           </button>
-          {canAuthor && (
-            <>
-              <button
-                type="button"
-                onClick={() => setTab('builder')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                  tab === 'builder'
-                    ? 'bg-white dark:bg-[#131C31] text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                Course Builder
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('reports')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                  tab === 'reports'
-                    ? 'bg-white dark:bg-[#131C31] text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                Sales & Progress Reports
-              </button>
-            </>
+          {canManageCourses && (
+            <button
+              type="button"
+              onClick={() => setTab('builder')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                tab === 'builder'
+                  ? 'bg-white dark:bg-[#131C31] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Course Builder
+            </button>
+          )}
+          {(canManageCourses || isTeacher) && (
+            <button
+              type="button"
+              onClick={() => setTab('reports')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                tab === 'reports'
+                  ? 'bg-white dark:bg-[#131C31] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {canManageCourses ? 'Sales & Progress Reports' : 'Linked Student Progress'}
+            </button>
           )}
         </div>
       </div>
@@ -422,7 +449,7 @@ export const OnlineCoursesView: React.FC<OnlineCoursesViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    {canAuthor && (
+                    {canManageCourses && (
                       <button
                         type="button"
                         onClick={() => onToggleCoursePublished(activeCourse.id)}
@@ -431,7 +458,7 @@ export const OnlineCoursesView: React.FC<OnlineCoursesViewProps> = ({
                         {activeCourse.published ? 'Published' : 'Draft'}
                       </button>
                     )}
-                    {!enrollment && (
+                    {!enrollment && !isTeacher && (
                       activeCourse.pricingType === 'free' ? (
                         <button
                           type="button"
@@ -572,7 +599,7 @@ export const OnlineCoursesView: React.FC<OnlineCoursesViewProps> = ({
         </div>
       )}
 
-      {tab === 'builder' && canAuthor && (
+      {tab === 'builder' && canManageCourses && (
         <form
           onSubmit={handleBuilderSubmit}
           className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-6 space-y-4 max-w-3xl"
@@ -715,23 +742,29 @@ export const OnlineCoursesView: React.FC<OnlineCoursesViewProps> = ({
         </form>
       )}
 
-      {tab === 'reports' && canAuthor && (
+      {tab === 'reports' && (canManageCourses || isTeacher) && (
         <div className="space-y-5">
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5">
-              <div className="text-xs text-slate-500 dark:text-slate-400">Course sales revenue</div>
-              <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
-                {formatZar(totalRevenue)}
+          <div className={`grid gap-4 ${canManageCourses ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'}`}>
+            {canManageCourses && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5">
+                <div className="text-xs text-slate-500 dark:text-slate-400">Course sales revenue</div>
+                <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {formatZar(totalRevenue)}
+                </div>
               </div>
-            </div>
+            )}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5">
-              <div className="text-xs text-slate-500 dark:text-slate-400">Student enrollments</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                {isTeacher ? 'Linked student enrollments' : 'Student enrollments'}
+              </div>
               <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                 {totalEnrollments}
               </div>
             </div>
-            <div className="col-span-2 sm:col-span-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5">
-              <div className="text-xs text-slate-500 dark:text-slate-400">Catalog size</div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5">
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                {isTeacher ? 'Assigned courses' : 'Catalog size'}
+              </div>
               <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                 {visibleCourses.length}
               </div>
@@ -742,7 +775,7 @@ export const OnlineCoursesView: React.FC<OnlineCoursesViewProps> = ({
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
               <TrendingUp className="w-4 h-4 text-[#3B5BDB]" aria-hidden="true" />
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Course sales & student completion report
+                {isTeacher ? 'Linked student completion report' : 'Course sales & student completion report'}
               </h2>
             </div>
             <table className="w-full text-sm">
@@ -750,14 +783,14 @@ export const OnlineCoursesView: React.FC<OnlineCoursesViewProps> = ({
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-xs font-semibold text-slate-500 dark:text-slate-400">
                   <th className="py-3 px-4">Course</th>
                   <th className="py-3 px-4">Student</th>
-                  <th className="py-3 px-4 text-right">Paid</th>
+                  {canManageCourses && <th className="py-3 px-4 text-right">Paid</th>}
                   <th className="py-3 px-4 text-right">Progress</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {visibleCourses.flatMap((c) => {
                   const totalLes = c.sections.reduce((s, sec) => s + sec.lessons.length, 0);
-                  return c.enrollments.map((enr) => {
+                  return reportEnrollmentsForCourse(c).map((enr) => {
                     const pct =
                       totalLes > 0
                         ? Math.round((enr.completedLessonIds.length / totalLes) * 100)
@@ -770,9 +803,11 @@ export const OnlineCoursesView: React.FC<OnlineCoursesViewProps> = ({
                         <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300">
                           {enr.userName}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-emerald-600 dark:text-emerald-400">
-                          {enr.paidAmountZar > 0 ? formatZar(enr.paidAmountZar) : 'Free'}
-                        </td>
+                        {canManageCourses && (
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-emerald-600 dark:text-emerald-400">
+                            {enr.paidAmountZar > 0 ? formatZar(enr.paidAmountZar) : 'Free'}
+                          </td>
+                        )}
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-xs font-semibold text-slate-900 dark:text-slate-100">
                           {pct}% ({enr.completedLessonIds.length}/{totalLes})
                         </td>

@@ -20,7 +20,13 @@ import type {
   SubmissionRecord,
   UserRecord,
 } from '../types/steamhub';
-import { isAddonEnabled, isAdminRole } from '../utils/rbac';
+import {
+  canAllocateCoursesOrModules,
+  isAddonEnabled,
+  isAdminRole,
+  isCourseAssignedToTeacher,
+  isLearnerLinkedToActor,
+} from '../utils/rbac';
 import { COURSES, REGIONS } from '../data/seedData';
 import { formatRelativeTime } from '../utils/storage';
 import { getAuthHeaders } from '../lib/authHeaders';
@@ -72,10 +78,25 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
     ? siteConfig.customCourses
     : [...COURSES];
 
+  const canAdmin = isAdminRole(effectiveRole);
+  const canManageCourses = canAllocateCoursesOrModules(effectiveRole);
+  const isTeacher = effectiveRole === 'teacher';
+  const canAuthor =
+    canAdmin || isTeacher || effectiveRole === 'regional_manager';
+  const isCustomLimited = Boolean(activeUser.accessPolicy) && !canAdmin && activeUser.role === effectiveRole;
+
+  const teacherCourses = useMemo(
+    () =>
+      isTeacher
+        ? availableCourses.filter((c) => isCourseAssignedToTeacher('teacher', activeUser, c))
+        : availableCourses,
+    [isTeacher, availableCourses, activeUser]
+  );
+
   // Create form state
   const [title, setTitle] = useState('');
   const [kind, setKind] = useState<ContentKind>('lesson');
-  const [courseName, setCourseName] = useState<string>(availableCourses[0] || COURSES[0]);
+  const [courseName, setCourseName] = useState<string>(teacherCourses[0] || availableCourses[0] || COURSES[0]);
   const [region, setRegion] = useState<RegionName>('All Regions');
   const [summary, setSummary] = useState('');
   const [body, setBody] = useState('');
@@ -86,10 +107,9 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  const canAdmin = isAdminRole(effectiveRole);
-  const canAuthor =
-    canAdmin || effectiveRole === 'teacher' || effectiveRole === 'regional_manager';
-  const isCustomLimited = Boolean(activeUser.accessPolicy) && !canAdmin && activeUser.role === effectiveRole;
+  const resolvedCourseName = teacherCourses.includes(courseName)
+    ? courseName
+    : teacherCourses[0] || '';
 
   const canViewVideos = canAdmin || activeUser.accessPolicy?.canViewVideos !== false;
   const canSaveOffline =
@@ -105,7 +125,10 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
     const q = query.trim().toLowerCase();
     return content.filter((item) => {
       if (!canAuthor && item.status !== 'published') return false;
-      if (isCustomLimited && activeUser.courseIds.length > 0 && !activeUser.courseIds.includes(item.courseName)) {
+      if (isTeacher && !isCourseAssignedToTeacher('teacher', activeUser, item.courseName)) {
+        return false;
+      }
+      if (!isTeacher && isCustomLimited && activeUser.courseIds.length > 0 && !activeUser.courseIds.includes(item.courseName)) {
         return false;
       }
       if (kindFilter !== 'all' && item.kind !== kindFilter) return false;
@@ -116,7 +139,15 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
         item.summary.toLowerCase().includes(q)
       );
     });
-  }, [content, kindFilter, query, canAuthor, isCustomLimited, activeUser.courseIds]);
+  }, [content, kindFilter, query, canAuthor, isTeacher, isCustomLimited, activeUser]);
+
+  const visibleSubmissions = useMemo(
+    () =>
+      isTeacher
+        ? submissions.filter((sub) => isLearnerLinkedToActor('teacher', activeUser, sub.learnerId))
+        : submissions,
+    [submissions, isTeacher, activeUser]
+  );
 
   const handleOpen = (item: ContentItem) => {
     setSelectedItem(item);
@@ -128,6 +159,11 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
+    if ((kind === 'course' || kind === 'video') && !canManageCourses) return;
+    if (isTeacher && (!resolvedCourseName || !isCourseAssignedToTeacher('teacher', activeUser, resolvedCourseName))) {
+      return;
+    }
+    const targetCourse = resolvedCourseName || availableCourses[0] || COURSES[0];
     setUploadError(null);
 
     if (kind === 'video') {
@@ -169,7 +205,7 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
       onCreateContent({
         title: title.trim(),
         kind: 'video',
-        courseName,
+        courseName: targetCourse,
         region,
         authorId: activeUser.id,
         authorName: activeUser.displayName,
@@ -195,7 +231,7 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
     onCreateContent({
       title: title.trim(),
       kind,
-      courseName,
+      courseName: targetCourse,
       region,
       authorId: activeUser.id,
       authorName: activeUser.displayName,
@@ -238,7 +274,7 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
             Manage protected video courses, lesson plans, homework, and quizzes. Video streams prohibit downloads and carry viewer watermarks.
           </p>
         </div>
-        {canAuthor && (
+        {canAuthor && (!isTeacher || teacherCourses.length > 0) && (
           <button
             type="button"
             onClick={() => setShowCreate((p) => !p)}
@@ -304,9 +340,9 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
                 onChange={(e) => setKind(e.target.value as ContentKind)}
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
               >
-                {canAdmin && <option value="video">Protected video (No download)</option>}
+                {canManageCourses && <option value="video">Protected video (No download)</option>}
                 <option value="lesson">Lesson plan</option>
-                <option value="course">Course</option>
+                {canManageCourses && <option value="course">Course</option>}
                 <option value="homework">Homework</option>
                 <option value="quiz">Quiz</option>
               </select>
@@ -317,11 +353,11 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
               </label>
               <select
                 id="cnt-course"
-                value={courseName}
+                value={resolvedCourseName}
                 onChange={(e) => setCourseName(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
               >
-                {availableCourses.map((c) => (
+                {teacherCourses.map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
               </select>
@@ -576,7 +612,7 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
                     </button>
                   )}
 
-                  {canAuthor && (
+                  {canAuthor && (canManageCourses || (item.kind !== 'course' && item.kind !== 'video')) && (
                     <>
                       <button
                         type="button"
@@ -606,52 +642,58 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
       {canAuthor && (
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5">
           <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 mb-3">
-            Learner submissions and marking
+            {isTeacher ? 'Linked learner submissions and marking' : 'Learner submissions and marking'}
           </h2>
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {submissions.map((sub) => (
-              <div key={sub.id} className="py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                <div>
-                  <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {sub.learnerName} · {sub.contentTitle}
+          {visibleSubmissions.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              No submissions from your linked learners yet.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {visibleSubmissions.map((sub) => (
+                <div key={sub.id} className="py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {sub.learnerName} · {sub.contentTitle}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                      {sub.status === 'graded' ? `Graded ${sub.score}/${sub.maxScore}` : 'Awaiting marking'} · {formatRelativeTime(sub.submittedAt)}
+                    </div>
+                    {sub.feedback && (
+                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                        Feedback: {sub.feedback}
+                      </p>
+                    )}
                   </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
-                    {sub.status === 'graded' ? `Graded ${sub.score}/${sub.maxScore}` : 'Awaiting marking'} · {formatRelativeTime(sub.submittedAt)}
-                  </div>
-                  {sub.feedback && (
-                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                      Feedback: {sub.feedback}
-                    </p>
+                  {sub.status !== 'graded' && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={feedbackDraft[sub.id] || ''}
+                        onChange={(e) => setFeedbackDraft((p) => ({ ...p, [sub.id]: e.target.value }))}
+                        placeholder="Add short feedback…"
+                        aria-label={`Feedback for ${sub.learnerName}`}
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 w-52"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onGradeSubmission(
+                            sub.id,
+                            feedbackDraft[sub.id]?.trim() || 'Reviewed and marked complete.'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#3B5BDB] text-white text-xs font-semibold hover:bg-[#324FC4] whitespace-nowrap cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        Mark graded
+                      </button>
+                    </div>
                   )}
                 </div>
-                {sub.status !== 'graded' && (
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={feedbackDraft[sub.id] || ''}
-                      onChange={(e) => setFeedbackDraft((p) => ({ ...p, [sub.id]: e.target.value }))}
-                      placeholder="Add short feedback…"
-                      aria-label={`Feedback for ${sub.learnerName}`}
-                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 w-52"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onGradeSubmission(
-                          sub.id,
-                          feedbackDraft[sub.id]?.trim() || 'Reviewed and marked complete.'
-                        )
-                      }
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#3B5BDB] text-white text-xs font-semibold hover:bg-[#324FC4] whitespace-nowrap cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      Mark graded
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
 

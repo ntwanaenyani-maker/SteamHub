@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ArrowRight,
   Bell,
@@ -7,6 +7,12 @@ import {
   Trophy,
   Award,
   TrendingUp,
+  CheckSquare,
+  Square,
+  CalendarClock,
+  FileText,
+  Copy,
+  Printer,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -23,9 +29,15 @@ import type {
   RoleKey,
   UserRecord,
 } from '../types/steamhub';
-import { ROLE_LABELS, formatZar, isAdminRole, resolveUserBranchId } from '../utils/rbac';
+import { ROLE_LABELS, formatZar, getLinkedLearnerIds, isAdminRole, resolveUserBranchId } from '../utils/rbac';
 import { computeAnalyticsSummary, buildContentPopularity } from '../utils/analytics';
 import { formatRelativeTime } from '../utils/storage';
+import {
+  buildParentWeeklyDigest,
+  computeChecklistProgress,
+  getOnboardingChecklistForRole,
+  getUpcomingDeadlines,
+} from '../utils/freeTierFeatures';
 
 interface OverviewViewProps {
   data: AppStateData;
@@ -33,6 +45,9 @@ interface OverviewViewProps {
   effectiveRole: RoleKey;
   theme: 'light' | 'dark';
   scopedBranchId?: string;
+  onboardingProgress?: Record<string, boolean>;
+  onToggleOnboardingItem?: (itemId: string) => void;
+  onDispatchReminder?: (title: string, body: string) => void;
   onNavigate: (section: NavSection) => void;
 }
 
@@ -42,8 +57,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   effectiveRole,
   theme,
   scopedBranchId = 'all',
+  onboardingProgress = {},
+  onToggleOnboardingItem,
+  onDispatchReminder,
   onNavigate,
 }) => {
+  const [digestCopied, setDigestCopied] = useState(false);
   const isDark = theme === 'dark';
   const branchUsers =
     scopedBranchId === 'all'
@@ -72,6 +91,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const pendingTotal = branchInvoices
     .filter((i) => i.status !== 'paid')
     .reduce((s, i) => s + i.amountZar, 0);
+
+  const linkedTeacherLearners =
+    effectiveRole === 'teacher'
+      ? data.users.filter(
+          (u) => u.role === 'learner' && getLinkedLearnerIds(activeUser).includes(u.id)
+        )
+      : [];
 
   const stats: { label: string; value: string; note: string }[] = (() => {
     if (isAdminRole(effectiveRole)) {
@@ -125,27 +151,39 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       ];
     }
     if (effectiveRole === 'teacher') {
-      const toMark = data.submissions.filter((s) => s.status === 'submitted').length;
+      const linkedIds = getLinkedLearnerIds(activeUser);
+      const linkedNames = new Set(linkedTeacherLearners.map((u) => u.displayName));
+      const toMark = data.submissions.filter(
+        (s) => s.status === 'submitted' && linkedIds.includes(s.learnerId)
+      ).length;
+      const pendingMtgs = data.meetings.filter(
+        (m) =>
+          m.status === 'requested' &&
+          (m.requesterId === activeUser.id || linkedNames.has(m.learnerName))
+      ).length;
       return [
         {
-          label: 'Assigned learners',
-          value: String(data.users.filter((u) => u.role === 'learner' && u.status === 'active').length),
-          note: activeUser.region,
+          label: 'Linked learners',
+          value: String(linkedTeacherLearners.length),
+          note:
+            linkedTeacherLearners.length === 0
+              ? 'No learners linked'
+              : `${linkedTeacherLearners.filter((u) => u.status === 'active').length} active linked`,
         },
         {
-          label: 'Published items',
-          value: String(data.content.filter((c) => c.status === 'published').length),
-          note: 'Lessons & quizzes',
+          label: 'Assigned courses',
+          value: String(activeUser.courseIds.length),
+          note: activeUser.courseIds.join(', ') || 'Assigned by admin',
         },
         {
           label: 'Awaiting marking',
           value: String(toMark),
-          note: toMark === 0 ? 'All caught up' : 'Submissions open',
+          note: toMark === 0 ? 'All caught up' : 'Linked submissions open',
         },
         {
           label: 'Pending meetings',
-          value: String(data.meetings.filter((m) => m.status === 'requested').length),
-          note: 'Parent requests',
+          value: String(pendingMtgs),
+          note: 'Linked student requests',
         },
       ];
     }
@@ -209,6 +247,50 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
   const gridColor = isDark ? '#1E293B' : '#E8ECF2';
   const tickColor = isDark ? '#94A3B8' : '#64748B';
+
+  const checklistItems = getOnboardingChecklistForRole(effectiveRole);
+  const checklistProgress = computeChecklistProgress(checklistItems, onboardingProgress);
+  const upcomingDeadlines = getUpcomingDeadlines(data.content).slice(0, 5);
+  const canSendReminders = isAdminRole(effectiveRole) || effectiveRole === 'teacher' || effectiveRole === 'regional_manager';
+  const parentLearners =
+    effectiveRole === 'parent'
+      ? data.users.filter((u) => activeUser.linkedLearnerIds.includes(u.id))
+      : [];
+  const parentDigestList = parentLearners.length > 0
+    ? parentLearners
+    : effectiveRole === 'parent'
+    ? data.users.filter((u) => u.role === 'learner').slice(0, 1)
+    : [];
+  const parentDigests = parentDigestList.map((learner) =>
+    buildParentWeeklyDigest({
+      learner,
+      attendanceLogs: data.attendanceLogs,
+      submissions: data.submissions,
+      invoices: data.invoices,
+      content: data.content,
+      transportStudents: data.transportStudents || [],
+    })
+  );
+
+  const handleCopyDigest = async () => {
+    const text = parentDigests
+      .map(
+        (d) =>
+          `Weekly Digest — ${d.learnerName} (${d.region})\n` +
+          `Points: ${d.points} · Streak: ${d.streakDays} days\n` +
+          `Attendance logs: ${d.attendancePresentCount} · Bus: ${d.transportStatus}\n` +
+          `Quiz avg: ${d.quizAveragePct !== null ? `${d.quizAveragePct}% (${d.gradedCount} graded)` : 'No graded quizzes yet'}\n` +
+          `Upcoming due (7d): ${d.upcomingDueCount} · Outstanding fees: ${formatZar(d.outstandingZar)}`
+      )
+      .join('\n\n');
+    try {
+      await navigator.clipboard?.writeText(text);
+      setDigestCopied(true);
+      setTimeout(() => setDigestCopied(false), 2500);
+    } catch {
+      // Clipboard unavailable in restricted context
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -391,10 +473,202 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               ))}
             </div>
           </section>
+
+          {/* Upcoming Assignment Deadlines */}
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5">
+            <div className="flex items-center justify-between gap-3 mb-3">
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <CalendarClock className="w-4 h-4 text-[#3B5BDB] dark:text-[#6384FF]" aria-hidden="true" />
+                Upcoming assignment deadlines
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('content')}
+                className="text-xs font-semibold text-[#3B5BDB] dark:text-[#6384FF] hover:underline whitespace-nowrap cursor-pointer"
+              >
+                Open content
+              </button>
+            </div>
+            {upcomingDeadlines.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                No published assignments or quizzes have due dates scheduled yet.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {upcomingDeadlines.map((item) => {
+                  const badgeStyle =
+                    item.bucket === 'overdue'
+                      ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900'
+                      : item.bucket === 'due_today'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900'
+                      : item.bucket === 'due_soon'
+                      ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-900'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+                  const bucketLabel =
+                    item.bucket === 'overdue'
+                      ? 'Overdue'
+                      : item.bucket === 'due_today'
+                      ? 'Due today'
+                      : item.bucket === 'due_soon'
+                      ? `In ${item.daysUntil}d`
+                      : item.dueDate;
+                  return (
+                    <div key={item.contentId} className="py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {item.title}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {item.courseName} · {item.kind} · Due {item.dueDate}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${badgeStyle}`}>
+                          {bucketLabel}
+                        </span>
+                        {canSendReminders && onDispatchReminder && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onDispatchReminder(
+                                `Reminder: ${item.title}`,
+                                `${item.courseName} (${item.kind}) is due ${item.dueDate}. Please submit in SteamHub Content.`
+                              )
+                            }
+                            className="rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                          >
+                            Send Reminder
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Parent Weekly Digest */}
+          {effectiveRole === 'parent' && parentDigests.length > 0 && (
+            <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-[#3B5BDB] dark:text-[#6384FF]" aria-hidden="true" />
+                    Weekly learner progress digest
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Summary of attendance, transport status, quiz averages, and fees.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyDigest}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    {digestCopied ? 'Copied' : 'Copy Summary'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                    Print
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-3">
+                {parentDigests.map((digest) => (
+                  <div
+                    key={digest.learnerId}
+                    className="rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/50 p-4 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {digest.learnerName}
+                      </span>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">{digest.region}</span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                      <div className="rounded bg-white dark:bg-[#131C31] px-2.5 py-2 border border-slate-100 dark:border-slate-800">
+                        <div className="text-slate-500 dark:text-slate-400">Attendance logs</div>
+                        <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          {digest.attendancePresentCount}
+                        </div>
+                      </div>
+                      <div className="rounded bg-white dark:bg-[#131C31] px-2.5 py-2 border border-slate-100 dark:border-slate-800">
+                        <div className="text-slate-500 dark:text-slate-400">Quiz average</div>
+                        <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          {digest.quizAveragePct !== null ? `${digest.quizAveragePct}%` : '—'}
+                        </div>
+                      </div>
+                      <div className="rounded bg-white dark:bg-[#131C31] px-2.5 py-2 border border-slate-100 dark:border-slate-800">
+                        <div className="text-slate-500 dark:text-slate-400">Due this week</div>
+                        <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          {digest.upcomingDueCount}
+                        </div>
+                      </div>
+                      <div className="rounded bg-white dark:bg-[#131C31] px-2.5 py-2 border border-slate-100 dark:border-slate-800 col-span-2 sm:col-span-2">
+                        <div className="text-slate-500 dark:text-slate-400">Transport status</div>
+                        <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {digest.transportStatus}
+                        </div>
+                      </div>
+                      <div className="rounded bg-white dark:bg-[#131C31] px-2.5 py-2 border border-slate-100 dark:border-slate-800">
+                        <div className="text-slate-500 dark:text-slate-400">Fees due</div>
+                        <div className="font-mono font-semibold text-amber-600 dark:text-amber-400">
+                          {formatZar(digest.outstandingZar)}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
 
         {/* Right column */}
         <div className="lg:col-span-5 space-y-5">
+          {effectiveRole === 'teacher' && (
+            <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  My linked learners ({linkedTeacherLearners.length})
+                </h2>
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Managed by Admin
+                </span>
+              </div>
+              {linkedTeacherLearners.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  No learners are currently linked to your profile. Contact an administrator to assign learners.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {linkedTeacherLearners.map((learner) => (
+                    <div key={learner.id} className="py-2.5 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {learner.displayName}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {learner.region} · {learner.courseIds.join(', ') || 'Assigned track'}
+                        </div>
+                      </div>
+                      <span className="font-mono text-xs font-semibold tabular-nums text-[#3B5BDB] dark:text-[#7493FF] shrink-0">
+                        {learner.points.toLocaleString()} pts
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
           {/* Quick workspace links */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5">
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 mb-3">
@@ -433,6 +707,75 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               ))}
             </div>
           </section>
+
+          {/* Role Onboarding & Safeguarding Checklist */}
+          {data.siteConfig.onboardingChecklistEnabled !== false && checklistItems.length > 0 && (
+            <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    Onboarding &amp; safeguarding checklist
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {checklistProgress.completed} of {checklistProgress.total} completed for your role
+                  </p>
+                </div>
+                <span className="font-mono text-sm font-semibold tabular-nums text-[#3B5BDB] dark:text-[#7493FF]">
+                  {checklistProgress.percent}%
+                </span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-[#3B5BDB] transition-all duration-200"
+                  style={{ width: `${checklistProgress.percent}%` }}
+                />
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {checklistItems.map((item) => {
+                  const checked = Boolean(onboardingProgress[item.id]);
+                  return (
+                    <div key={item.id} className="py-2.5 flex items-start justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() => onToggleOnboardingItem?.(item.id)}
+                        className="flex items-start gap-2.5 text-left flex-1 cursor-pointer"
+                        aria-pressed={checked}
+                      >
+                        {checked ? (
+                          <CheckSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
+                        ) : (
+                          <Square className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
+                        )}
+                        <div className="min-w-0">
+                          <div
+                            className={`text-sm font-medium ${
+                              checked
+                                ? 'line-through text-slate-400 dark:text-slate-500'
+                                : 'text-slate-900 dark:text-slate-100'
+                            }`}
+                          >
+                            {item.label}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            {item.description}
+                          </div>
+                        </div>
+                      </button>
+                      {item.targetSection && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigate(item.targetSection!)}
+                          className="text-[11px] font-semibold text-[#3B5BDB] dark:text-[#7493FF] hover:underline shrink-0 cursor-pointer"
+                        >
+                          Open
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {/* Unread alerts */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5">

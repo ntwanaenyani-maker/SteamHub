@@ -18,10 +18,14 @@ import type {
   ApiIntegrationKind,
   ApiIntegrationSummary,
   ApiIntegrationTrigger,
+  CustomModuleConfig,
+  InfrastructureModuleConfig,
   PlatformSettings,
   RoleKey,
 } from '../types/steamhub';
 import { ROLE_LABELS } from '../utils/rbac';
+import { applyAllCustomRoleRecommendations } from '../utils/customRoles';
+import { createDefaultSiteConfig } from '../data/defaultSiteConfig';
 import { getAuthHeaders } from '../lib/authHeaders';
 
 interface ProviderStatus {
@@ -561,16 +565,20 @@ export const AdminApiIntegrationsTab: React.FC<{ hasServerAuth: boolean }> = ({
 /* -------------------------------------------------------------------------- */
 const STARTER_AI_PROMPTS = [
   'Create a Robotics Club Onboarding custom page with FAQ items and switch Home theme to midnight',
+  'Create a Science Lab Safety & Chemical Inventory tracker module with KPIs, checklist, and inspection fields',
+  'Add an Edge Media Mirror infrastructure service for Cape Town and increase upload limit to 100 MB with a KIOSK_MODE runtime setting',
+  'Create a Library & Makerspace Prefect custom role with access to digital library, content, and courses',
   'Create an AI Study Feedback custom form with rating and comment fields',
-  'Update Login Page copy for Term 1 2027 parent and learner enrollment',
-  'Build a new custom Exam Proctoring addon module',
+  'Update platform tagline, enable maintenance notice banner, and add Quantum Computing Club to courses',
 ];
 
 export const AdminAiBuilderTab: React.FC<{
   draft: PlatformSettings;
   hasServerAuth: boolean;
+  canSuperToggle?: boolean;
   onCommit: (next: PlatformSettings, auditLabel: string) => void;
-}> = ({ draft, hasServerAuth, onCommit }) => {
+  onOpenModule?: (moduleId: string) => void;
+}> = ({ draft, hasServerAuth, canSuperToggle = true, onCommit, onOpenModule }) => {
   const [providers, setProviders] = useState<ProviderStatus[]>([
     {
       id: 'gemini',
@@ -596,7 +604,18 @@ export const AdminAiBuilderTab: React.FC<{
   ]);
   const [provider, setProvider] = useState<AiBuilderProviderId>('gemini');
   const [focus, setFocus] = useState<
-    'auto' | 'home_page' | 'login_page' | 'custom_page' | 'custom_form' | 'addon' | 'whatsapp'
+    | 'auto'
+    | 'home_page'
+    | 'login_page'
+    | 'custom_page'
+    | 'custom_form'
+    | 'addon'
+    | 'whatsapp'
+    | 'infrastructure'
+    | 'settings'
+    | 'custom_module'
+    | 'custom_role'
+    | 'courses'
   >('auto');
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
@@ -604,6 +623,7 @@ export const AdminAiBuilderTab: React.FC<{
   const [plan, setPlan] = useState<AiSiteEditPlan | null>(null);
   const [previousSnapshot, setPreviousSnapshot] = useState<PlatformSettings | null>(null);
   const [appliedMsg, setAppliedMsg] = useState<string | null>(null);
+  const [createdModuleId, setCreatedModuleId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!hasServerAuth) return;
@@ -656,6 +676,8 @@ export const AdminAiBuilderTab: React.FC<{
     if (!plan) return;
     setPreviousSnapshot(draft);
     let next: PlatformSettings = { ...draft };
+    let nextCreatedModuleId: string | null = null;
+    const stamp = Date.now().toString(36);
 
     if (plan.homePagePatch) {
       const hp = plan.homePagePatch;
@@ -672,7 +694,7 @@ export const AdminAiBuilderTab: React.FC<{
           sections: [
             ...next.homePage.sections,
             ...(hp.addSections || []).map((s, idx) => ({
-              id: `hs-ai-${Date.now().toString(36)}-${idx}`,
+              id: `hs-ai-${stamp}-${idx}`,
               kind: s.kind,
               badge: s.badge,
               title: s.title,
@@ -707,9 +729,153 @@ export const AdminAiBuilderTab: React.FC<{
       };
     }
 
+    if (plan.generalPatch) {
+      const gp = plan.generalPatch;
+      const mergedCourses = gp.addCourses?.length
+        ? Array.from(new Set([...next.customCourses, ...gp.addCourses]))
+        : next.customCourses;
+      next = {
+        ...next,
+        ...(gp.brandName ? { brandName: gp.brandName } : {}),
+        ...(gp.organizationTagline ? { organizationTagline: gp.organizationTagline } : {}),
+        ...(gp.accentColor ? { accentColor: gp.accentColor } : {}),
+        ...(gp.supportEmail ? { supportEmail: gp.supportEmail } : {}),
+        ...(typeof gp.maintenanceBannerEnabled === 'boolean'
+          ? { maintenanceBannerEnabled: gp.maintenanceBannerEnabled }
+          : {}),
+        ...(gp.maintenanceBannerText ? { maintenanceBannerText: gp.maintenanceBannerText } : {}),
+        customCourses: mergedCourses,
+      };
+    }
+
+    if (plan.infrastructurePatch && canSuperToggle) {
+      const ip = plan.infrastructurePatch;
+      const baseInfra = next.infrastructure || createDefaultSiteConfig().infrastructure!;
+      const existingSettingKeys = new Set(baseInfra.customSettings.map((s) => s.key));
+      const newSettings = (ip.addCustomSettings || [])
+        .filter((s) => !existingSettingKeys.has(s.key))
+        .map((s, idx) => ({
+          id: `cfg-ai-${stamp}-${idx}`,
+          key: s.key,
+          label: s.label,
+          value: s.value,
+          category: s.category,
+        }));
+      const existingNavTargets = new Set(baseInfra.customNavLinks.map((l) => `${l.label}::${l.target}`));
+      const newLinks = (ip.addNavLinks || [])
+        .filter((l) => !existingNavTargets.has(`${l.label}::${l.target}`))
+        .map((l, idx) => ({
+          id: `nav-ai-${stamp}-${idx}`,
+          label: l.label,
+          target: l.target,
+          allowedRoles: 'all' as const,
+        }));
+      const existingModNames = new Set(
+        baseInfra.infrastructureModules.map((m) => m.name.toLowerCase())
+      );
+      const newInfraMods: InfrastructureModuleConfig[] = (ip.addInfrastructureModules || [])
+        .filter((m) => !existingModNames.has(m.name.toLowerCase()))
+        .map((m, idx) => ({
+          id: `infra-ai-${stamp}-${idx}`,
+          name: m.name,
+          description: m.description,
+          kind: m.kind,
+          enabled: m.enabled !== false,
+          builtin: false,
+          regionScope: m.regionScope,
+          configNotes: 'Provisioned via AI Builder',
+        }));
+
+      next = {
+        ...next,
+        infrastructure: {
+          ...baseInfra,
+          ...(ip.environmentLabel ? { environmentLabel: ip.environmentLabel } : {}),
+          ...(ip.defaultTimezone ? { defaultTimezone: ip.defaultTimezone } : {}),
+          ...(ip.defaultLocale ? { defaultLocale: ip.defaultLocale } : {}),
+          ...(ip.currencyCode ? { currencyCode: ip.currencyCode } : {}),
+          ...(typeof ip.maxUploadSizeMb === 'number' ? { maxUploadSizeMb: ip.maxUploadSizeMb } : {}),
+          ...(typeof ip.apiRateLimitPerMinute === 'number'
+            ? { apiRateLimitPerMinute: ip.apiRateLimitPerMinute }
+            : {}),
+          ...(typeof ip.mediaCacheTtlSeconds === 'number'
+            ? { mediaCacheTtlSeconds: ip.mediaCacheTtlSeconds }
+            : {}),
+          ...(typeof ip.auditLogRetentionDays === 'number'
+            ? { auditLogRetentionDays: ip.auditLogRetentionDays }
+            : {}),
+          ...(ip.backupFrequency ? { backupFrequency: ip.backupFrequency } : {}),
+          featureFlags: {
+            ...baseInfra.featureFlags,
+            ...(ip.featureFlags || {}),
+          },
+          customSettings: [...baseInfra.customSettings, ...newSettings].slice(0, 30),
+          customNavLinks: [...baseInfra.customNavLinks, ...newLinks].slice(0, 12),
+          infrastructureModules: [...baseInfra.infrastructureModules, ...newInfraMods].slice(0, 24),
+        },
+      };
+    }
+
+    if (plan.newCustomModule && canSuperToggle) {
+      const cm = plan.newCustomModule;
+      const modId = `mod-ai-${stamp}`;
+      nextCreatedModuleId = modId;
+      const newMod: CustomModuleConfig = {
+        id: modId,
+        slug: cm.slug,
+        name: cm.name,
+        navLabel: cm.navLabel,
+        description: cm.description,
+        category: cm.category,
+        moduleType: cm.moduleType,
+        enabled: true,
+        showInSidebar: cm.showInSidebar !== false,
+        allowedRoles: 'all',
+        kpis: cm.kpis,
+        checklistItems: cm.checklistItems.map((c, idx) => ({
+          id: `chk-ai-${stamp}-${idx}`,
+          label: c.label,
+          completed: false,
+          ...(c.owner ? { owner: c.owner } : {}),
+        })),
+        fields: cm.fields,
+        seedEntries: (cm.seedEntries || []).map((en, idx) => ({
+          id: `ent-ai-${stamp}-${idx}`,
+          createdAt: new Date().toISOString(),
+          status: en.status,
+          values: en.values,
+        })),
+        quickActions: cm.quickActions,
+        updatedAt: new Date().toISOString(),
+      };
+      next = {
+        ...next,
+        customModules: [newMod, ...(next.customModules || [])].slice(0, 20),
+      };
+    }
+
+    if (plan.newCustomRole && canSuperToggle) {
+      const cr = plan.newCustomRole;
+      const roleDef = applyAllCustomRoleRecommendations({
+        name: cr.name,
+        description: cr.description,
+        baseRole: cr.baseRole,
+        allowedSections: cr.allowedSections,
+        permissions: cr.permissions || [],
+        canViewVideos: true,
+        canUseAssistant: true,
+        canSaveOffline: true,
+        canEditProfile: true,
+      });
+      next = {
+        ...next,
+        customRoles: [roleDef, ...(next.customRoles || [])].slice(0, 24),
+      };
+    }
+
     if (plan.newCustomForm) {
       const fm = plan.newCustomForm;
-      const newFormId = `form-ai-${Date.now().toString(36)}`;
+      const newFormId = `form-ai-${stamp}`;
       next = {
         ...next,
         customForms: [
@@ -721,7 +887,7 @@ export const AdminAiBuilderTab: React.FC<{
             successMessage: fm.successMessage,
             published: true,
             fields: fm.fields.map((fld, idx) => ({
-              id: `fld-ai-${Date.now().toString(36)}-${idx}`,
+              id: `fld-ai-${stamp}-${idx}`,
               ...fld,
             })),
             updatedAt: new Date().toISOString(),
@@ -737,7 +903,7 @@ export const AdminAiBuilderTab: React.FC<{
         ...next,
         customPages: [
           {
-            id: `page-ai-${Date.now().toString(36)}`,
+            id: `page-ai-${stamp}`,
             slug: pg.slug,
             title: pg.title,
             subtitle: pg.subtitle,
@@ -746,7 +912,7 @@ export const AdminAiBuilderTab: React.FC<{
             showInSidebar: pg.showInSidebar !== false,
             allowedRoles: 'all',
             blocks: pg.blocks.map((blk, idx) => ({
-              id: `blk-ai-${Date.now().toString(36)}-${idx}`,
+              id: `blk-ai-${stamp}-${idx}`,
               ...blk,
             })),
             updatedAt: new Date().toISOString(),
@@ -763,7 +929,7 @@ export const AdminAiBuilderTab: React.FC<{
         addons: [
           ...next.addons,
           {
-            id: `addon-ai-${Date.now().toString(36)}`,
+            id: `addon-ai-${stamp}`,
             name: ad.name,
             category: ad.category,
             description: ad.description,
@@ -776,7 +942,13 @@ export const AdminAiBuilderTab: React.FC<{
     }
 
     onCommit(next, `Applied AI edit (${plan.provider}): ${plan.summary}`);
-    setAppliedMsg(`Applied AI changes from ${plan.provider.toUpperCase()}.`);
+    setCreatedModuleId(nextCreatedModuleId);
+    setAppliedMsg(
+      !canSuperToggle &&
+        (plan.infrastructurePatch || plan.newCustomModule || plan.newCustomRole)
+        ? `Applied permitted AI changes from ${plan.provider.toUpperCase()} (Super Admin required to commit infrastructure, interactive modules, or custom roles).`
+        : `Applied AI changes from ${plan.provider.toUpperCase()}.`
+    );
     setPlan(null);
   };
 
@@ -796,10 +968,10 @@ export const AdminAiBuilderTab: React.FC<{
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
               <Bot className="w-4 h-4 text-[#3B5BDB]" aria-hidden="true" />
-              AI Site & Addon Builder
+              AI Platform, Functionality &amp; Infrastructure Builder
             </h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Edit the Home Page, Login Screen, Custom Pages, Forms, WhatsApp copy, or register new Addons using natural-language instructions.
+              Generate interactive functionality modules, infrastructure services, runtime settings, custom roles, Home/Login pages, Forms, and Addons using natural-language prompts.
             </p>
           </div>
           {previousSnapshot && (
@@ -883,10 +1055,21 @@ export const AdminAiBuilderTab: React.FC<{
         {appliedMsg && (
           <div
             role="status"
-            className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-2"
+            className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300 flex flex-wrap items-center justify-between gap-2"
           >
-            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-            {appliedMsg}
+            <span className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              {appliedMsg}
+            </span>
+            {createdModuleId && onOpenModule && (
+              <button
+                type="button"
+                onClick={() => onOpenModule(createdModuleId)}
+                className="rounded-md bg-emerald-700 hover:bg-emerald-800 text-white px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+              >
+                Open new module
+              </button>
+            )}
           </div>
         )}
 
@@ -903,6 +1086,11 @@ export const AdminAiBuilderTab: React.FC<{
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
               >
                 <option value="auto">Auto-detect from prompt</option>
+                <option value="custom_module">Build Interactive Functionality Module</option>
+                <option value="infrastructure">Add Infrastructure & Runtime Settings</option>
+                <option value="custom_role">Design Custom Role & Permissions</option>
+                <option value="settings">Update Platform Settings & Banner</option>
+                <option value="courses">Add Course Tracks</option>
                 <option value="home_page">Edit Home Page & Theme</option>
                 <option value="login_page">Edit Login Page</option>
                 <option value="custom_page">Build Custom Page</option>
@@ -1029,6 +1217,93 @@ export const AdminAiBuilderTab: React.FC<{
                   {plan.whatsappPatch.welcomeMessage && (
                     <div>Greeting: {plan.whatsappPatch.welcomeMessage}</div>
                   )}
+                </div>
+              )}
+              {plan.generalPatch && (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-3 space-y-1">
+                  <div className="font-bold">Platform &amp; Course settings</div>
+                  {plan.generalPatch.brandName && <div>Brand: {plan.generalPatch.brandName}</div>}
+                  {plan.generalPatch.organizationTagline && (
+                    <div>Tagline: {plan.generalPatch.organizationTagline}</div>
+                  )}
+                  {plan.generalPatch.accentColor && (
+                    <div>Accent palette: {plan.generalPatch.accentColor}</div>
+                  )}
+                  {typeof plan.generalPatch.maintenanceBannerEnabled === 'boolean' && (
+                    <div>
+                      Notice banner: {plan.generalPatch.maintenanceBannerEnabled ? 'Enabled' : 'Hidden'}
+                    </div>
+                  )}
+                  {plan.generalPatch.addCourses?.length ? (
+                    <div>+Courses: {plan.generalPatch.addCourses.join(', ')}</div>
+                  ) : null}
+                </div>
+              )}
+              {plan.infrastructurePatch && (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-3 space-y-1">
+                  <div className="font-bold">
+                    Infrastructure &amp; Runtime updates
+                    {!canSuperToggle && ' · Super Admin required'}
+                  </div>
+                  {plan.infrastructurePatch.environmentLabel && (
+                    <div>Environment: {plan.infrastructurePatch.environmentLabel}</div>
+                  )}
+                  {typeof plan.infrastructurePatch.maxUploadSizeMb === 'number' && (
+                    <div className="tabular-nums">
+                      Upload quota: {plan.infrastructurePatch.maxUploadSizeMb} MB
+                    </div>
+                  )}
+                  {typeof plan.infrastructurePatch.apiRateLimitPerMinute === 'number' && (
+                    <div className="tabular-nums">
+                      Rate limit: {plan.infrastructurePatch.apiRateLimitPerMinute} req/min
+                    </div>
+                  )}
+                  {plan.infrastructurePatch.addInfrastructureModules?.length ? (
+                    <div>
+                      +{plan.infrastructurePatch.addInfrastructureModules.length} infrastructure service(s):{' '}
+                      {plan.infrastructurePatch.addInfrastructureModules.map((m) => m.name).join(', ')}
+                    </div>
+                  ) : null}
+                  {plan.infrastructurePatch.addCustomSettings?.length ? (
+                    <div>
+                      +{plan.infrastructurePatch.addCustomSettings.length} runtime key(s):{' '}
+                      {plan.infrastructurePatch.addCustomSettings.map((s) => s.key).join(', ')}
+                    </div>
+                  ) : null}
+                  {plan.infrastructurePatch.addNavLinks?.length ? (
+                    <div>
+                      +{plan.infrastructurePatch.addNavLinks.length} sidebar shortcut(s)
+                    </div>
+                  ) : null}
+                </div>
+              )}
+              {plan.newCustomModule && (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-3 space-y-1">
+                  <div className="font-bold">
+                    Interactive Module: {plan.newCustomModule.name}
+                    {!canSuperToggle && ' · Super Admin required'}
+                  </div>
+                  <div>
+                    {plan.newCustomModule.category} · {plan.newCustomModule.moduleType} · /
+                    {plan.newCustomModule.slug}
+                  </div>
+                  <div className="tabular-nums">
+                    {plan.newCustomModule.kpis.length} KPI(s) ·{' '}
+                    {plan.newCustomModule.checklistItems.length} checklist step(s) ·{' '}
+                    {plan.newCustomModule.fields.length} record field(s)
+                  </div>
+                </div>
+              )}
+              {plan.newCustomRole && (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-3 space-y-1">
+                  <div className="font-bold">
+                    New Custom Role: {plan.newCustomRole.name}
+                    {!canSuperToggle && ' · Super Admin required'}
+                  </div>
+                  <div>
+                    Base: {plan.newCustomRole.baseRole} · {plan.newCustomRole.allowedSections.length} workspace sections
+                  </div>
+                  <div className="text-slate-500">{plan.newCustomRole.description}</div>
                 </div>
               )}
             </div>

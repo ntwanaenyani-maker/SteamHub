@@ -6,7 +6,7 @@ import type {
   RoleKey,
   UserRecord,
 } from '../types/steamhub';
-import { isAdminRole, resolveUserBranchId } from '../utils/rbac';
+import { isAdminRole, isLearnerLinkedToActor, resolveUserBranchId } from '../utils/rbac';
 import { formatRelativeTime } from '../utils/storage';
 
 interface BehaviourRecordsViewProps {
@@ -35,10 +35,13 @@ export const BehaviourRecordsView: React.FC<BehaviourRecordsViewProps> = ({
     () =>
       users.filter((u) => {
         if (u.role !== 'learner') return false;
+        if (effectiveRole === 'teacher' || effectiveRole === 'parent') {
+          return isLearnerLinkedToActor(effectiveRole, activeUser, u.id);
+        }
         if (scopedBranchId !== 'all' && resolveUserBranchId(u) !== scopedBranchId) return false;
         return true;
       }),
-    [users, scopedBranchId]
+    [users, effectiveRole, activeUser, scopedBranchId]
   );
 
   const [learnerId, setLearnerId] = useState(learners[0]?.id || '');
@@ -54,9 +57,8 @@ export const BehaviourRecordsView: React.FC<BehaviourRecordsViewProps> = ({
   const visibleRecords = useMemo(() => {
     return records.filter((r) => {
       if (effectiveRole === 'learner' && r.learnerId !== activeUser.id) return false;
-      if (effectiveRole === 'parent') {
-        const linked = activeUser.linkedLearnerIds.length > 0 ? activeUser.linkedLearnerIds : ['u-learner-1'];
-        if (!linked.includes(r.learnerId)) return false;
+      if (effectiveRole === 'teacher' || effectiveRole === 'parent') {
+        if (!isLearnerLinkedToActor(effectiveRole, activeUser, r.learnerId)) return false;
       }
       if (scopedBranchId !== 'all' && r.branchId !== scopedBranchId) return false;
       if (filterKind !== 'all' && r.kind !== filterKind) return false;
@@ -89,6 +91,9 @@ export const BehaviourRecordsView: React.FC<BehaviourRecordsViewProps> = ({
     const target = learners.find((l) => l.id === learnerId) || learners[0];
     const cat = categories.find((c) => c.id === categoryId) || categories[0];
     if (!target || !cat) return;
+    if (effectiveRole === 'teacher' && !isLearnerLinkedToActor(effectiveRole, activeUser, target.id)) {
+      return;
+    }
     const rawPts = Number(customPoints) || cat.points;
     const signedPts = cat.kind === 'issue' ? -Math.abs(rawPts) : Math.abs(rawPts);
     onAddRecord({

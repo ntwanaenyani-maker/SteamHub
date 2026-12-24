@@ -36,6 +36,7 @@ export type NavSection =
   | 'mobile_app'
   | 'pages'
   | 'forms'
+  | 'custom_module'
   | 'groups'
   | 'users'
   | 'meetings'
@@ -52,7 +53,8 @@ export type RegionName =
   | 'Limpopo'
   | 'Western Cape'
   | 'KwaZulu-Natal'
-  | 'All Regions';
+  | 'All Regions'
+  | (string & {});
 
 export interface BranchRecord {
   id: string;
@@ -60,12 +62,17 @@ export interface BranchRecord {
   code: string;
   name: string;
   region: Exclude<RegionName, 'All Regions'>;
+  regions?: string[];
   city: string;
   address: string;
   phone: string;
   principalName: string;
   status: 'active' | 'inactive';
   createdAt: string;
+  brandLogoUrl?: string;
+  accentColor?: string;
+  contactEmail?: string;
+  subdomainSlug?: string;
 }
 
 export type AppCategory = 'Coding' | 'Robotics' | 'Design' | 'Science' | 'Maths' | 'Skills';
@@ -84,8 +91,10 @@ export interface UserRecord {
   id: string;
   username: string;
   displayName: string;
+  nickname?: string;
   email: string;
   role: RoleKey;
+  customRoleId?: string;
   status: 'active' | 'disabled';
   region: Exclude<RegionName, 'All Regions'>;
   branchId?: string;
@@ -281,7 +290,7 @@ export interface OfflineQueueItem {
   createdAt: string;
 }
 
-export type HomePageTheme = 'editorial' | 'midnight';
+export type HomePageTheme = 'editorial' | 'midnight' | 'flagship_landing';
 
 export interface HomePageSection {
   id: string;
@@ -294,6 +303,47 @@ export interface HomePageSection {
   visible: boolean;
 }
 
+export interface HomeHeaderMenuItem {
+  id: string;
+  label: string;
+  target: string;
+}
+
+export interface HomeHeroSlide {
+  id: string;
+  eyebrow: string;
+  headline: string;
+  subheadline: string;
+  imageUrl: string;
+  caption?: string;
+  badge?: string;
+  ctaLabel?: string;
+  ctaTarget?: string;
+}
+
+export interface HomeFeatureCard {
+  id: string;
+  badge: string;
+  title: string;
+  description: string;
+  iconKey?: 'sparkles' | 'shield' | 'code' | 'users' | 'video' | 'award';
+}
+
+export interface HomeCarouselSlide {
+  id: string;
+  imageUrl: string;
+  title: string;
+  caption: string;
+  badge?: string;
+}
+
+export interface HomeFactItem {
+  id: string;
+  value: string;
+  label: string;
+  detail?: string;
+}
+
 export interface HomePageConfig {
   theme: HomePageTheme;
   eyebrow: string;
@@ -304,9 +354,53 @@ export interface HomePageConfig {
   secondaryCtaLabel: string;
   secondaryCtaTarget: NavSection;
   heroImageUrl: string;
+  editorialThemeImageUrl?: string;
+  midnightThemeImageUrl?: string;
+  flagshipThemeImageUrl?: string;
+  heroImageCaption?: string;
+  heroImageBadge?: string;
+  sectionsHeading?: string;
+  sectionsCountSuffix?: string;
+  videosHeading?: string;
+  videosSubheading?: string;
+  videosCtaLabel?: string;
   stats: { label: string; value: string }[];
   sections: HomePageSection[];
   footerNote: string;
+  footerSupportText?: string;
+  showPublicLandingBeforeLogin?: boolean;
+  signInButtonLabel?: string;
+  signUpButtonLabel?: string;
+  headerMenus?: HomeHeaderMenuItem[];
+  heroSlides?: HomeHeroSlide[];
+  carouselAutoPlay?: boolean;
+  featuresHeading?: string;
+  featuresSubheading?: string;
+  features?: HomeFeatureCard[];
+  carouselHeading?: string;
+  carouselSubheading?: string;
+  carouselSlides?: HomeCarouselSlide[];
+  factsHeading?: string;
+  factsSubheading?: string;
+  facts?: HomeFactItem[];
+  updatedAt: string;
+}
+
+export interface CustomRoleDefinition {
+  id: string;
+  name: string;
+  description: string;
+  baseRole: Exclude<RoleKey, 'super_admin'>;
+  allowedSections: NavSection[];
+  permissions: string[];
+  canViewVideos: boolean;
+  canUseAssistant: boolean;
+  canSaveOffline: boolean;
+  canEditProfile: boolean;
+  requireTwoFactor?: boolean;
+  auditTagged?: boolean;
+  recommendationsApplied: string[];
+  createdAt: string;
   updatedAt: string;
 }
 
@@ -482,6 +576,68 @@ export interface AiSiteEditPlan {
     category: AddonConfig['category'];
     description: string;
     configSummary?: string;
+  };
+  generalPatch?: {
+    brandName?: string;
+    organizationTagline?: string;
+    accentColor?: AccentThemeKey;
+    supportEmail?: string;
+    maintenanceBannerEnabled?: boolean;
+    maintenanceBannerText?: string;
+    addCourses?: string[];
+  };
+  infrastructurePatch?: {
+    environmentLabel?: string;
+    defaultTimezone?: string;
+    defaultLocale?: string;
+    currencyCode?: InfrastructureSettings['currencyCode'];
+    maxUploadSizeMb?: number;
+    apiRateLimitPerMinute?: number;
+    mediaCacheTtlSeconds?: number;
+    auditLogRetentionDays?: number;
+    backupFrequency?: InfrastructureSettings['backupFrequency'];
+    featureFlags?: Partial<InfrastructureFeatureFlags>;
+    addCustomSettings?: Array<{
+      key: string;
+      label: string;
+      value: string;
+      category: CustomRuntimeSetting['category'];
+    }>;
+    addNavLinks?: Array<{
+      label: string;
+      target: string;
+    }>;
+    addInfrastructureModules?: Array<{
+      name: string;
+      description: string;
+      kind: InfrastructureModuleKind;
+      regionScope: string;
+      enabled?: boolean;
+    }>;
+  };
+  newCustomModule?: {
+    name: string;
+    slug: string;
+    navLabel: string;
+    description: string;
+    category: CustomModuleConfig['category'];
+    moduleType: CustomModuleConfig['moduleType'];
+    showInSidebar?: boolean;
+    kpis: CustomModuleKpi[];
+    checklistItems: Array<{ label: string; owner?: string }>;
+    fields: CustomModuleField[];
+    seedEntries?: Array<{
+      status: CustomModuleEntry['status'];
+      values: Record<string, string>;
+    }>;
+    quickActions?: Array<{ label: string; target: string }>;
+  };
+  newCustomRole?: {
+    name: string;
+    description: string;
+    baseRole: Exclude<RoleKey, 'super_admin'>;
+    allowedSections: NavSection[];
+    permissions?: string[];
   };
 }
 
@@ -664,6 +820,21 @@ export interface AddonConfig {
   configSummary?: string;
 }
 
+export type MultiBranchAdminAccessMode = 'super_admin_only' | 'tier_or_paid' | 'all_admins';
+
+export interface PricingTierConfig {
+  id: string;
+  name: string;
+  description?: string;
+  monthlyPriceZar: number;
+  annualPriceZar: number;
+  includedBranches: number;
+  maxRegionsPerBranch: number;
+  allowMultiBranchAdmin: boolean;
+  allowMultiRegionBranches: boolean;
+  includedAddonIds: string[];
+}
+
 export interface SystemPricingConfig {
   enabled: boolean;
   currency: 'ZAR';
@@ -672,10 +843,15 @@ export interface SystemPricingConfig {
   baseSystemPriceAnnualZar: number;
   perBranchPriceMonthlyZar: number;
   perBranchPriceAnnualZar: number;
+  perRegionPriceMonthlyZar?: number;
+  perRegionPriceAnnualZar?: number;
   includedBranches: number;
   trialDays: number;
   allowSchoolSelfSignup: boolean;
   paymentGatewayLabel: string;
+  multiBranchAdminAccess?: MultiBranchAdminAccessMode;
+  multiBranchMinTierId?: string;
+  tiers?: PricingTierConfig[];
 }
 
 export interface SchoolCustomHomePage {
@@ -700,8 +876,11 @@ export interface SchoolOrganization {
   city: string;
   phone: string;
   billingCycle: 'monthly' | 'annual';
+  pricingTierId?: string;
   paidAddonIds: string[];
   extraBranchesPurchased: number;
+  extraRegionsPurchased?: number;
+  allowMultiBranchAdminOverride?: boolean;
   branchIds: string[];
   websiteMode: 'built_in_homepage' | 'external_link';
   externalWebsiteUrl?: string;
@@ -722,10 +901,121 @@ export interface SecuritySettings {
   sessionTimeoutMinutes: number;
 }
 
+export type InfrastructureModuleKind =
+  | 'cdn_cache'
+  | 'backup_snapshot'
+  | 'sso_bridge'
+  | 'domain_routing'
+  | 'webhook_retry'
+  | 'waf_rate_limit'
+  | 'audit_archiver'
+  | 'realtime_sync'
+  | 'custom';
+
+export interface InfrastructureModuleConfig {
+  id: string;
+  name: string;
+  description: string;
+  kind: InfrastructureModuleKind;
+  enabled: boolean;
+  builtin?: boolean;
+  regionScope: string;
+  configNotes?: string;
+}
+
+export interface InfrastructureFeatureFlags {
+  enablePublicPortal: boolean;
+  enableApiAccess: boolean;
+  enableCustomModules: boolean;
+  enableAuditExport: boolean;
+  enableWebhookRetries: boolean;
+  readOnlyMaintenanceMode: boolean;
+}
+
+export interface CustomNavLink {
+  id: string;
+  label: string;
+  target: string;
+  allowedRoles: 'all' | RoleKey[];
+}
+
+export interface CustomRuntimeSetting {
+  id: string;
+  key: string;
+  label: string;
+  value: string;
+  category: 'Infrastructure' | 'Compliance' | 'Operations' | 'Feature';
+}
+
+export interface InfrastructureSettings {
+  environmentLabel: string;
+  defaultTimezone: string;
+  defaultLocale: string;
+  currencyCode: 'ZAR' | 'USD' | 'EUR' | 'GBP';
+  maxUploadSizeMb: number;
+  apiRateLimitPerMinute: number;
+  mediaCacheTtlSeconds: number;
+  auditLogRetentionDays: number;
+  backupFrequency: 'daily' | 'weekly' | 'manual';
+  featureFlags: InfrastructureFeatureFlags;
+  customNavLinks: CustomNavLink[];
+  customSettings: CustomRuntimeSetting[];
+  infrastructureModules: InfrastructureModuleConfig[];
+  deployButtonLabel?: string;
+}
+
+export interface CustomModuleKpi {
+  label: string;
+  value: string;
+  hint?: string;
+}
+
+export interface CustomModuleChecklistItem {
+  id: string;
+  label: string;
+  completed: boolean;
+  owner?: string;
+}
+
+export interface CustomModuleField {
+  id: string;
+  label: string;
+  type: 'text' | 'number' | 'select' | 'date';
+  required?: boolean;
+  options?: string[];
+}
+
+export interface CustomModuleEntry {
+  id: string;
+  createdAt: string;
+  status: 'Active' | 'Pending' | 'Completed';
+  values: Record<string, string>;
+}
+
+export interface CustomModuleConfig {
+  id: string;
+  slug: string;
+  name: string;
+  navLabel: string;
+  description: string;
+  category: 'Operations' | 'Infrastructure' | 'Learning' | 'Security' | 'Finance' | 'Community';
+  moduleType: 'tracker' | 'checklist' | 'directory' | 'metrics_hub';
+  enabled: boolean;
+  showInSidebar: boolean;
+  allowedRoles: 'all' | RoleKey[];
+  kpis: CustomModuleKpi[];
+  checklistItems: CustomModuleChecklistItem[];
+  fields: CustomModuleField[];
+  seedEntries: CustomModuleEntry[];
+  quickActions?: Array<{ label: string; target: string }>;
+  updatedAt: string;
+}
+
 export type AccentThemeKey = 'cobalt' | 'teal' | 'amber' | 'crimson';
 
 export interface PlatformSettings {
   brandName: string;
+  brandLogoUrl?: string;
   organizationTagline: string;
   accentColor: AccentThemeKey;
   defaultColorMode: 'light' | 'dark';
@@ -736,15 +1026,20 @@ export interface PlatformSettings {
   quickSupportLinksEnabled: boolean;
   allowInAppRolePreview: boolean;
   customCourses: string[];
+  customRegions?: string[];
+  customRoles?: CustomRoleDefinition[];
   security: SecuritySettings;
   twoFactor: TwoFactorPolicy;
   pricing: SystemPricingConfig;
+  infrastructure?: InfrastructureSettings;
+  customModules?: CustomModuleConfig[];
   homePage: HomePageConfig;
   loginPage: LoginPageConfig;
   whatsapp: WhatsAppConfig;
   customPages: CustomPageConfig[];
   customForms: CustomFormConfig[];
   addons: AddonConfig[];
+  chatModeration?: ChatModerationPolicy;
   updatedAt: string;
 }
 
@@ -764,6 +1059,8 @@ export interface AppStateData {
   timetableSlots: TimetableSlot[];
   submissions: SubmissionRecord[];
   formSubmissions: FormSubmissionRecord[];
+  customModuleEntries?: Record<string, CustomModuleEntry[]>;
+  customModuleChecklistState?: Record<string, Record<string, boolean>>;
   groups: GroupProject[];
   invoices: InvoiceRecord[];
   meetings: MeetingRecord[];
@@ -773,5 +1070,57 @@ export interface AppStateData {
   activityTimeline: ActivityPoint[];
   auditLogs: AuditLogEntry[];
   offlineQueue: OfflineQueueItem[];
+  transportStudents?: TransportStudentRecord[];
+  absenceRequests?: TransportAbsenceRequest[];
+  chatFlags?: ChatFlagRecord[];
+  onboardingProgress?: Record<string, Record<string, boolean>>;
   siteConfig: PlatformSettings;
+}
+
+export interface TransportStudentRecord {
+  id: string;
+  learnerId?: string;
+  name: string;
+  grade: string;
+  address: string;
+  lat: number;
+  lng: number;
+  branchId?: string;
+  status: 'created' | 'collected' | 'not_collected' | 'absent';
+  lastUpdatedAt?: string;
+  geofenceAlerted?: boolean;
+}
+
+export interface TransportAbsenceRequest {
+  id: string;
+  studentId?: string;
+  learnerId?: string;
+  learnerName: string;
+  parentId: string;
+  parentName: string;
+  date: string;
+  reason: string;
+  status: 'submitted' | 'acknowledged';
+  createdAt: string;
+}
+
+export interface ChatFlagRecord {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderRole: RoleKey;
+  recipientId: string;
+  recipientName: string;
+  reasons: string[];
+  snippet: string;
+  status: 'open' | 'reviewed' | 'dismissed';
+  createdAt: string;
+}
+
+export interface ChatModerationPolicy {
+  quietHoursEnabled: boolean;
+  quietStart: string; // HH:MM
+  quietEnd: string;   // HH:MM
+  quietRoles: RoleKey[];
+  mutedUserIds: string[];
 }

@@ -14,7 +14,7 @@ import type {
   RoleKey,
   UserRecord,
 } from '../types/steamhub';
-import { formatZar, isAdminRole, resolveUserBranchId } from '../utils/rbac';
+import { formatZar, isAdminRole, isLearnerLinkedToActor, resolveUserBranchId } from '../utils/rbac';
 
 interface MobileAppViewProps {
   data: AppStateData;
@@ -41,29 +41,33 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
   const [checkoutInvoiceId, setCheckoutInvoiceId] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'card' | 'eft' | 'snapscan'>('card');
 
-  // Determine learner context cleanly for Parents, Learners, or Staff previewing
+  // Determine learner context cleanly for Parents, Learners, Teachers (linked only), or Admins
   const learners = useMemo(
     () =>
       data.users.filter((u) => {
         if (u.role !== 'learner') return false;
+        if (effectiveRole === 'teacher' || effectiveRole === 'parent') {
+          return isLearnerLinkedToActor(effectiveRole, activeUser, u.id);
+        }
         if (scopedBranchId !== 'all' && resolveUserBranchId(u) !== scopedBranchId) return false;
         return true;
       }),
-    [data.users, scopedBranchId]
+    [data.users, effectiveRole, activeUser, scopedBranchId]
   );
 
   const defaultLearnerId = useMemo(() => {
     if (effectiveRole === 'learner') return activeUser.id;
-    if (effectiveRole === 'parent' && activeUser.linkedLearnerIds.length > 0) {
-      return activeUser.linkedLearnerIds[0];
+    if (effectiveRole === 'parent' || effectiveRole === 'teacher') {
+      return learners[0]?.id || activeUser.id;
     }
     return learners[0]?.id || data.users[0]?.id || '';
   }, [effectiveRole, activeUser, learners, data.users]);
 
   const [selectedLearnerId, setSelectedLearnerId] = useState(defaultLearnerId);
   const currentLearner =
-    data.users.find((u) => u.id === selectedLearnerId) ||
-    data.users.find((u) => u.id === defaultLearnerId) ||
+    (effectiveRole === 'teacher' || effectiveRole === 'parent'
+      ? learners.find((u) => u.id === selectedLearnerId) || learners[0]
+      : data.users.find((u) => u.id === selectedLearnerId) || data.users.find((u) => u.id === defaultLearnerId)) ||
     activeUser;
 
   const learnerBranchId = resolveUserBranchId(currentLearner);

@@ -19,6 +19,7 @@ import {
   Plus,
 } from 'lucide-react';
 import type { UserRecord, SchoolOrganization } from '../types/steamhub';
+import { detectChatContactInfo } from '../utils/chatSecurity';
 
 interface TutorMarketplaceViewProps {
   activeUser: UserRecord | null;
@@ -197,6 +198,13 @@ export const TutorMarketplaceView: React.FC<TutorMarketplaceViewProps> = ({
   const handleRegisterTutor = (e: React.FormEvent) => {
     e.preventDefault();
     if (!regName.trim()) return;
+    const pii = detectChatContactInfo(`${regBio}\n${regSpecialties}`);
+    if (pii.blocked) {
+      setRegNotice(
+        `Safeguarding policy: ${pii.reasons[0]} Remove personal contact details from your tutor bio.`
+      );
+      return;
+    }
     const newTutor: TutorProfile = {
       id: `tut-${Date.now()}`,
       name: regName.trim(),
@@ -243,6 +251,13 @@ export const TutorMarketplaceView: React.FC<TutorMarketplaceViewProps> = ({
             Sign Up as Tutor or Volunteer
           </button>
         </div>
+      </div>
+
+      <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-4 py-3 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2.5">
+        <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
+        <span>
+          <strong>Tutor safeguarding active:</strong> Tutors and volunteers may only message learners or classes explicitly allocated to them via Messages, and phone number or email sharing is strictly prohibited.
+        </span>
       </div>
 
       {bookingNotice && (

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -16,27 +16,35 @@ import {
   Puzzle,
   RotateCcw,
   Save,
+  Server,
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  Upload,
   Users,
   Webhook,
 } from 'lucide-react';
 import type {
   AccentThemeKey,
   AddonConfig,
+  CustomRoleDefinition,
   FormSubmissionRecord,
   HomePageSection,
   HomePageTheme,
+  MultiBranchAdminAccessMode,
   NavSection,
   PlatformSettings,
+  PricingTierConfig,
   RoleKey,
 } from '../types/steamhub';
-import { ALL_ASSIGNABLE_SECTIONS, ROLE_LABELS, ROLE_PERMISSIONS, isSuperAdmin } from '../utils/rbac';
+import { ALL_ASSIGNABLE_SECTIONS, ROLE_LABELS, ROLE_PERMISSIONS, getAllAvailableRegions, isSuperAdmin } from '../utils/rbac';
 import {
+  DEFAULT_BRAND_LOGO,
   HOME_THEME_EDITORIAL_IMAGE,
+  HOME_THEME_FLAGSHIP_IMAGE,
   HOME_THEME_MIDNIGHT_IMAGE,
   createDefaultSiteConfig,
+  createFlagshipHomeTemplate,
 } from '../data/defaultSiteConfig';
 import { AdminPagesFormsTab } from './AdminPagesFormsTab';
 import {
@@ -48,6 +56,9 @@ import {
   SuperAdminDocumentationTab,
   SuperAdminReadmeTab,
 } from './SuperAdminDocsAndReadme';
+import { CustomRolesManager } from './CustomRolesManager';
+import { SuperAdminInfrastructureTab } from './SuperAdminInfrastructureTab';
+import { uploadHomeImageFile, type HomeImageSlot } from '../lib/homeImageUpload';
 
 interface AdminSettingsViewProps {
   siteConfig: PlatformSettings;
@@ -57,6 +68,7 @@ interface AdminSettingsViewProps {
   onSaveConfig: (next: PlatformSettings, auditLabel: string) => void;
   onNavigate: (section: NavSection) => void;
   onOpenCustomPage: (pageId: string) => void;
+  onOpenCustomModule?: (moduleId: string) => void;
 }
 
 type SettingsTab =
@@ -68,6 +80,7 @@ type SettingsTab =
   | 'ai_builder'
   | 'security'
   | 'addons'
+  | 'infrastructure'
   | 'pricing'
   | 'general'
   | 'roles'
@@ -109,6 +122,7 @@ const NAV_LABELS_SHORT: Record<NavSection, string> = {
   tutor_marketplace: 'Tutors & Volunteers',
   mobile_app: 'Mobile App',
   pages: 'Custom Pages',
+  custom_module: 'Workspace Modules',
   forms: 'Campus Forms',
   groups: 'Groups',
   users: 'Users & RBAC',
@@ -130,11 +144,18 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   onSaveConfig,
   onNavigate,
   onOpenCustomPage,
+  onOpenCustomModule,
 }) => {
   const canSuperToggle = isSuperAdmin(effectiveRole);
   const [tab, setTab] = useState<SettingsTab>('home');
   const [draft, setDraft] = useState<PlatformSettings>(siteConfig);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
+  const [uploadingSlot, setUploadingSlot] = useState<HomeImageSlot | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraft(siteConfig);
+  }, [siteConfig]);
 
   // Add new Home section state
   const [secKind, setSecKind] = useState<HomePageSection['kind']>('highlight');
@@ -150,8 +171,9 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   const [addonDesc, setAddonDesc] = useState('');
   const [addonSummary, setAddonSummary] = useState('');
 
-  // Add custom course state
+  // Add custom course & region state
   const [newCourse, setNewCourse] = useState('');
+  const [newRegion, setNewRegion] = useState('');
 
   const commitDraft = (next: PlatformSettings, auditLabel: string) => {
     const stamped = { ...next, updatedAt: new Date().toISOString() };
@@ -163,12 +185,80 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
     }, 2800);
   };
 
+  const getThemeArtUrl = (theme: HomePageTheme): string => {
+    if (theme === 'midnight') {
+      return draft.homePage.midnightThemeImageUrl || HOME_THEME_MIDNIGHT_IMAGE;
+    }
+    return draft.homePage.editorialThemeImageUrl || HOME_THEME_EDITORIAL_IMAGE;
+  };
+
+  const handleUploadImageSlot = async (slot: HomeImageSlot, file: File | undefined) => {
+    if (!file || !canSuperToggle) return;
+    setUploadError(null);
+    setUploadingSlot(slot);
+    try {
+      const result = await uploadHomeImageFile(file, slot, hasServerAuth);
+      const slotLabel =
+        slot === 'brand_logo'
+          ? 'Website logo'
+          : slot === 'editorial'
+          ? 'Editorial Studio theme image'
+          : slot === 'midnight'
+          ? 'Midnight Lab theme image'
+          : slot === 'login_showcase'
+          ? 'Login showcase image'
+          : 'Home Page hero image';
+
+      if (result.config) {
+        setDraft(result.config);
+        onSaveConfig(result.config, `Replaced ${slotLabel}`);
+        setSavedBanner(`Saved: Replaced ${slotLabel}`);
+        setTimeout(() => {
+          setSavedBanner((curr) => (curr === `Saved: Replaced ${slotLabel}` ? null : curr));
+        }, 2800);
+      } else {
+        const next: PlatformSettings = {
+          ...draft,
+          ...(slot === 'brand_logo' ? { brandLogoUrl: result.imageUrl } : {}),
+          homePage: {
+            ...draft.homePage,
+            ...(slot === 'hero' ? { heroImageUrl: result.imageUrl } : {}),
+            ...(slot === 'editorial'
+              ? {
+                  editorialThemeImageUrl: result.imageUrl,
+                  ...(draft.homePage.theme === 'editorial' ? { heroImageUrl: result.imageUrl } : {}),
+                }
+              : {}),
+            ...(slot === 'midnight'
+              ? {
+                  midnightThemeImageUrl: result.imageUrl,
+                  ...(draft.homePage.theme === 'midnight' ? { heroImageUrl: result.imageUrl } : {}),
+                }
+              : {}),
+          },
+          loginPage: {
+            ...draft.loginPage,
+            ...(slot === 'login_showcase' ? { showcaseImageUrl: result.imageUrl } : {}),
+          },
+        };
+        commitDraft(next, `Replaced ${slotLabel}`);
+      }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Unable to upload image.');
+    } finally {
+      setUploadingSlot(null);
+    }
+  };
+
   const handleThemeSwitch = (theme: HomePageTheme) => {
-    const nextHero =
-      theme === 'midnight' ? HOME_THEME_MIDNIGHT_IMAGE : HOME_THEME_EDITORIAL_IMAGE;
+    const editorialArt = draft.homePage.editorialThemeImageUrl || HOME_THEME_EDITORIAL_IMAGE;
+    const midnightArt = draft.homePage.midnightThemeImageUrl || HOME_THEME_MIDNIGHT_IMAGE;
+    const nextHero = theme === 'midnight' ? midnightArt : editorialArt;
     const shouldSwapHero =
       draft.homePage.heroImageUrl === HOME_THEME_EDITORIAL_IMAGE ||
-      draft.homePage.heroImageUrl === HOME_THEME_MIDNIGHT_IMAGE;
+      draft.homePage.heroImageUrl === HOME_THEME_MIDNIGHT_IMAGE ||
+      draft.homePage.heroImageUrl === editorialArt ||
+      draft.homePage.heroImageUrl === midnightArt;
 
     commitDraft(
       {
@@ -305,7 +395,12 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
             { id: 'ai_builder', label: 'AI Builder', icon: Bot },
             { id: 'security', label: 'Security Guard', icon: ShieldCheck },
             { id: 'addons', label: 'Addons', icon: Puzzle },
-            ...(canSuperToggle ? [{ id: 'pricing', label: 'Pricing & Plans', icon: CreditCard }] as const : []),
+            ...(canSuperToggle
+              ? ([
+                  { id: 'infrastructure', label: 'Infrastructure & Modules', icon: Server },
+                  { id: 'pricing', label: 'Pricing & Plans', icon: CreditCard },
+                ] as const)
+              : []),
             { id: 'general', label: 'General', icon: Palette },
             { id: 'roles', label: 'Role Matrix', icon: Users },
             ...(canSuperToggle
@@ -348,64 +443,169 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
               Applies immediately to both the signed-in Home Page and the public sign-in showcase.
             </p>
 
+            {uploadError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3.5 py-2 text-xs font-medium text-red-700 dark:text-red-300"
+              >
+                {uploadError}
+              </div>
+            )}
+
             <div className="mt-4 grid md:grid-cols-2 gap-4">
-              <button
-                type="button"
-                onClick={() => handleThemeSwitch('editorial')}
-                className={`text-left rounded-xl border p-4 transition-colors cursor-pointer ${
+              <div
+                className={`rounded-xl border p-4 transition-colors ${
                   draft.homePage.theme === 'editorial'
                     ? 'border-[#3B5BDB] ring-2 ring-[#3B5BDB]/20 bg-blue-50/40 dark:bg-blue-950/20'
                     : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
                 }`}
               >
-                <div className="aspect-[16/7] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 mb-3">
-                  <img
-                    src={HOME_THEME_EDITORIAL_IMAGE}
-                    alt="Editorial Studio Light theme preview"
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Theme 1 · Editorial Studio Light
-                  </span>
-                  <span className="text-xs font-semibold text-[#3B5BDB] dark:text-[#7493FF]">
-                    {draft.homePage.theme === 'editorial' ? 'Active' : 'Activate'}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                  Warm gallery canvas, crisp high-contrast headings, and structured learning cards.
-                </p>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleThemeSwitch('editorial')}
+                  className="text-left w-full cursor-pointer"
+                >
+                  <div className="aspect-[16/7] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 mb-3 bg-slate-100 dark:bg-slate-900">
+                    <img
+                      src={getThemeArtUrl('editorial')}
+                      alt="Editorial Studio Light theme preview"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Theme 1 · Editorial Studio Light
+                    </span>
+                    <span className="text-xs font-semibold text-[#3B5BDB] dark:text-[#7493FF]">
+                      {draft.homePage.theme === 'editorial' ? 'Active' : 'Activate'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                    Warm gallery canvas, crisp high-contrast headings, and structured learning cards.
+                  </p>
+                </button>
+                {canSuperToggle && (
+                  <div className="mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-700/80 flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] hover:bg-slate-50 dark:hover:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                      {uploadingSlot === 'editorial' ? 'Uploading…' : 'Upload & replace'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="sr-only"
+                        disabled={uploadingSlot !== null}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          void handleUploadImageSlot('editorial', file);
+                        }}
+                      />
+                    </label>
+                    {draft.homePage.editorialThemeImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          commitDraft(
+                            {
+                              ...draft,
+                              homePage: {
+                                ...draft.homePage,
+                                editorialThemeImageUrl: undefined,
+                                heroImageUrl:
+                                  draft.homePage.theme === 'editorial'
+                                    ? HOME_THEME_EDITORIAL_IMAGE
+                                    : draft.homePage.heroImageUrl,
+                              },
+                            },
+                            'Reset Editorial Studio theme image to default'
+                          )
+                        }
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                      >
+                        Reset default
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
 
-              <button
-                type="button"
-                onClick={() => handleThemeSwitch('midnight')}
-                className={`text-left rounded-xl border p-4 transition-colors cursor-pointer ${
+              <div
+                className={`rounded-xl border p-4 transition-colors ${
                   draft.homePage.theme === 'midnight'
                     ? 'border-[#3B5BDB] ring-2 ring-[#3B5BDB]/20 bg-blue-50/40 dark:bg-blue-950/20'
                     : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
                 }`}
               >
-                <div className="aspect-[16/7] rounded-lg overflow-hidden border border-slate-700 mb-3 bg-[#070D19]">
-                  <img
-                    src={HOME_THEME_MIDNIGHT_IMAGE}
-                    alt="Midnight Innovation Lab theme preview"
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Theme 2 · Midnight Innovation Lab
-                  </span>
-                  <span className="text-xs font-semibold text-[#3B5BDB] dark:text-[#7493FF]">
-                    {draft.homePage.theme === 'midnight' ? 'Active' : 'Activate'}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                  Obsidian studio canvas, radial glow backdrop, and high-contrast slate spotlight panels.
-                </p>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleThemeSwitch('midnight')}
+                  className="text-left w-full cursor-pointer"
+                >
+                  <div className="aspect-[16/7] rounded-lg overflow-hidden border border-slate-700 mb-3 bg-[#070D19]">
+                    <img
+                      src={getThemeArtUrl('midnight')}
+                      alt="Midnight Innovation Lab theme preview"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Theme 2 · Midnight Innovation Lab
+                    </span>
+                    <span className="text-xs font-semibold text-[#3B5BDB] dark:text-[#7493FF]">
+                      {draft.homePage.theme === 'midnight' ? 'Active' : 'Activate'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                    Obsidian studio canvas, radial glow backdrop, and high-contrast slate spotlight panels.
+                  </p>
+                </button>
+                {canSuperToggle && (
+                  <div className="mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-700/80 flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] hover:bg-slate-50 dark:hover:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                      {uploadingSlot === 'midnight' ? 'Uploading…' : 'Upload & replace'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="sr-only"
+                        disabled={uploadingSlot !== null}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          void handleUploadImageSlot('midnight', file);
+                        }}
+                      />
+                    </label>
+                    {draft.homePage.midnightThemeImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          commitDraft(
+                            {
+                              ...draft,
+                              homePage: {
+                                ...draft.homePage,
+                                midnightThemeImageUrl: undefined,
+                                heroImageUrl:
+                                  draft.homePage.theme === 'midnight'
+                                    ? HOME_THEME_MIDNIGHT_IMAGE
+                                    : draft.homePage.heroImageUrl,
+                              },
+                            },
+                            'Reset Midnight Lab theme image to default'
+                          )
+                        }
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                      >
+                        Reset default
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </section>
 
@@ -445,11 +645,12 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
 
               <div>
                 <label htmlFor="hp-img" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Hero image (preset or HTTPS URL)
+                  Hero image {canSuperToggle ? '(upload PNG/JPEG/WebP or HTTPS URL)' : '(Super Admin only)'}
                 </label>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <input
                     id="hp-img"
+                    disabled={!canSuperToggle}
                     value={draft.homePage.heroImageUrl}
                     onChange={(e) =>
                       setDraft({
@@ -457,26 +658,64 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                         homePage: { ...draft.homePage, heroImageUrl: e.target.value },
                       })
                     }
-                    className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
+                    className="flex-1 min-w-[180px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 disabled:opacity-60"
                   />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraft({
-                        ...draft,
-                        homePage: {
-                          ...draft.homePage,
-                          heroImageUrl:
-                            draft.homePage.theme === 'midnight'
-                              ? HOME_THEME_MIDNIGHT_IMAGE
-                              : HOME_THEME_EDITORIAL_IMAGE,
-                        },
-                      })
-                    }
-                    className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
-                  >
-                    Theme Art
-                  </button>
+                  {canSuperToggle && (
+                    <>
+                      <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                        {uploadingSlot === 'hero' ? 'Uploading…' : 'Upload & replace'}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="sr-only"
+                          disabled={uploadingSlot !== null}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            void handleUploadImageSlot('hero', file);
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraft({
+                            ...draft,
+                            homePage: {
+                              ...draft.homePage,
+                              heroImageUrl: getThemeArtUrl(draft.homePage.theme),
+                            },
+                          })
+                        }
+                        className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+                      >
+                        Theme Art
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="sm:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3 flex flex-col sm:flex-row sm:items-center gap-4">
+                <div className="w-full sm:w-44 aspect-[16/10] rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 shrink-0">
+                  <img
+                    src={draft.homePage.heroImageUrl}
+                    alt="Current Home Page hero artwork preview"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Current Home Page hero artwork
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Accepts PNG, JPEG, or WebP files up to 5 MB. Uploading replaces the current hero image immediately across the Home Page.
+                  </p>
+                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                    {draft.homePage.heroImageUrl}
+                  </p>
                 </div>
               </div>
 
@@ -593,7 +832,150 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 </div>
               </div>
 
+              <div>
+                <label htmlFor="hp-tagline" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Top organization tagline
+                </label>
+                <input
+                  id="hp-tagline"
+                  value={draft.organizationTagline}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      organizationTagline: e.target.value,
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="hp-hero-cap" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Hero image caption
+                </label>
+                <input
+                  id="hp-hero-cap"
+                  value={draft.homePage.heroImageCaption || ''}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      homePage: { ...draft.homePage, heroImageCaption: e.target.value },
+                    })
+                  }
+                  placeholder="SteamHub · Editorial Studio Theme"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="hp-hero-badge" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Hero image corner badge
+                </label>
+                <input
+                  id="hp-hero-badge"
+                  value={draft.homePage.heroImageBadge || ''}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      homePage: { ...draft.homePage, heroImageBadge: e.target.value },
+                    })
+                  }
+                  placeholder="Protected workspace"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="hp-sec-head" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Highlights section heading
+                </label>
+                <input
+                  id="hp-sec-head"
+                  value={draft.homePage.sectionsHeading || ''}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      homePage: { ...draft.homePage, sectionsHeading: e.target.value },
+                    })
+                  }
+                  placeholder="Featured learning highlights"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="hp-sec-suf" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Highlights count suffix
+                </label>
+                <input
+                  id="hp-sec-suf"
+                  value={draft.homePage.sectionsCountSuffix || ''}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      homePage: { ...draft.homePage, sectionsCountSuffix: e.target.value },
+                    })
+                  }
+                  placeholder="sections live"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="hp-vid-head" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Video modules heading
+                </label>
+                <input
+                  id="hp-vid-head"
+                  value={draft.homePage.videosHeading || ''}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      homePage: { ...draft.homePage, videosHeading: e.target.value },
+                    })
+                  }
+                  placeholder="Stream-only video modules"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="hp-vid-cta" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Video modules link label
+                </label>
+                <input
+                  id="hp-vid-cta"
+                  value={draft.homePage.videosCtaLabel || ''}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      homePage: { ...draft.homePage, videosCtaLabel: e.target.value },
+                    })
+                  }
+                  placeholder="Open content library"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
               <div className="sm:col-span-2">
+                <label htmlFor="hp-vid-sub" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Video modules subheading
+                </label>
+                <input
+                  id="hp-vid-sub"
+                  value={draft.homePage.videosSubheading || ''}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      homePage: { ...draft.homePage, videosSubheading: e.target.value },
+                    })
+                  }
+                  placeholder="View directly inside SteamHub with download lock and watermark protection."
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
                 <label htmlFor="hp-footer" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Home Page footer line
                 </label>
@@ -608,6 +990,108 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                   }
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
                 />
+              </div>
+
+              <div>
+                <label htmlFor="hp-footer-sup" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Home Page footer right text
+                </label>
+                <input
+                  id="hp-footer-sup"
+                  value={draft.homePage.footerSupportText || ''}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      homePage: { ...draft.homePage, footerSupportText: e.target.value },
+                    })
+                  }
+                  placeholder="Support · support@steam4kids.example"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+            </div>
+
+            {/* Editable Home Stats Strip */}
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Home Page KPI statistics strip
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Edit values and labels displayed beneath the hero on both the Home Page and Login showcase.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft({
+                      ...draft,
+                      homePage: {
+                        ...draft.homePage,
+                        stats: [...draft.homePage.stats, { value: '100%', label: 'Campus coverage' }],
+                      },
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  Add stat
+                </button>
+              </div>
+              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {draft.homePage.stats.map((st, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-2.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono text-slate-400">#{idx + 1}</span>
+                      {draft.homePage.stats.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraft({
+                              ...draft,
+                              homePage: {
+                                ...draft.homePage,
+                                stats: draft.homePage.stats.filter((_, i) => i !== idx),
+                              },
+                            })
+                          }
+                          aria-label={`Remove stat ${st.label}`}
+                          className="text-slate-400 hover:text-red-500 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      aria-label={`Stat ${idx + 1} value`}
+                      value={st.value}
+                      onChange={(e) => {
+                        const nextStats = draft.homePage.stats.map((item, i) =>
+                          i === idx ? { ...item, value: e.target.value } : item
+                        );
+                        setDraft({ ...draft, homePage: { ...draft.homePage, stats: nextStats } });
+                      }}
+                      placeholder="Value"
+                      className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-mono font-semibold text-slate-900 dark:text-slate-100"
+                    />
+                    <input
+                      aria-label={`Stat ${idx + 1} label`}
+                      value={st.label}
+                      onChange={(e) => {
+                        const nextStats = draft.homePage.stats.map((item, i) =>
+                          i === idx ? { ...item, label: e.target.value } : item
+                        );
+                        setDraft({ ...draft, homePage: { ...draft.homePage, stats: nextStats } });
+                      }}
+                      placeholder="Label"
+                      className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                ))}
               </div>
             </div>
           </section>
@@ -753,6 +1237,35 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                       }}
                       className="sm:col-span-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
                     />
+                    <input
+                      aria-label={`CTA label for ${sec.title}`}
+                      value={sec.ctaLabel || ''}
+                      onChange={(e) => {
+                        const list = draft.homePage.sections.map((item) =>
+                          item.id === sec.id ? { ...item, ctaLabel: e.target.value } : item
+                        );
+                        setDraft({ ...draft, homePage: { ...draft.homePage, sections: list } });
+                      }}
+                      placeholder="Link button label (optional)"
+                      className="sm:col-span-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                    />
+                    <select
+                      aria-label={`CTA target for ${sec.title}`}
+                      value={sec.ctaTarget || 'content'}
+                      onChange={(e) => {
+                        const list = draft.homePage.sections.map((item) =>
+                          item.id === sec.id ? { ...item, ctaTarget: e.target.value as NavSection } : item
+                        );
+                        setDraft({ ...draft, homePage: { ...draft.homePage, sections: list } });
+                      }}
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                    >
+                      {ALL_ASSIGNABLE_SECTIONS.map((s) => (
+                        <option key={s} value={s}>
+                          {NAV_LABELS_SHORT[s]}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
               ))}
@@ -1008,19 +1521,39 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
 
               <div>
                 <label htmlFor="lp-img" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Showcase image URL (preset or HTTPS)
+                  Showcase image {canSuperToggle ? '(upload PNG/JPEG/WebP or HTTPS URL)' : '(Super Admin only)'}
                 </label>
-                <input
-                  id="lp-img"
-                  value={draft.loginPage.showcaseImageUrl}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      loginPage: { ...draft.loginPage, showcaseImageUrl: e.target.value },
-                    })
-                  }
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
-                />
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    id="lp-img"
+                    disabled={!canSuperToggle}
+                    value={draft.loginPage.showcaseImageUrl}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        loginPage: { ...draft.loginPage, showcaseImageUrl: e.target.value },
+                      })
+                    }
+                    className="flex-1 min-w-[160px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                  />
+                  {canSuperToggle && (
+                    <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                      {uploadingSlot === 'login_showcase' ? 'Uploading…' : 'Upload & replace'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="sr-only"
+                        disabled={uploadingSlot !== null}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          void handleUploadImageSlot('login_showcase', file);
+                        }}
+                      />
+                    </label>
+                  )}
+                </div>
               </div>
 
               <div className="sm:col-span-2">
@@ -1126,7 +1659,11 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
         <AdminAiBuilderTab
           draft={draft}
           hasServerAuth={hasServerAuth}
+          canSuperToggle={canSuperToggle}
           onCommit={commitDraft}
+          onOpenModule={(modId) =>
+            onOpenCustomModule ? onOpenCustomModule(modId) : onNavigate('custom_module')
+          }
         />
       )}
 
@@ -1593,6 +2130,19 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
         </div>
       )}
 
+      {/* TAB: INFRASTRUCTURE & INTERACTIVE FUNCTIONALITY MODULES (SUPER ADMIN) */}
+      {tab === 'infrastructure' && canSuperToggle && (
+        <SuperAdminInfrastructureTab
+          draft={draft}
+          setDraft={setDraft}
+          hasServerAuth={hasServerAuth}
+          onCommit={commitDraft}
+          onOpenModule={(modId) =>
+            onOpenCustomModule ? onOpenCustomModule(modId) : onNavigate('custom_module')
+          }
+        />
+      )}
+
       {/* TAB: OPTIONAL PRICING & PLANS (SUPER ADMIN) */}
       {tab === 'pricing' && canSuperToggle && (
         <div className="space-y-6">
@@ -1761,6 +2311,42 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 />
               </div>
               <div>
+                <label htmlFor="pr-reg-m" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Extra region per branch · Monthly (ZAR)
+                </label>
+                <input
+                  id="pr-reg-m"
+                  type="number"
+                  min={0}
+                  value={draft.pricing.perRegionPriceMonthlyZar ?? 199}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      pricing: { ...draft.pricing, perRegionPriceMonthlyZar: Math.max(0, Number(e.target.value) || 0) },
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label htmlFor="pr-reg-y" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Extra region per branch · Annual (ZAR)
+                </label>
+                <input
+                  id="pr-reg-y"
+                  type="number"
+                  min={0}
+                  value={draft.pricing.perRegionPriceAnnualZar ?? 1990}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      pricing: { ...draft.pricing, perRegionPriceAnnualZar: Math.max(0, Number(e.target.value) || 0) },
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
                 <label htmlFor="pr-gw" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Payment gateway label
                 </label>
@@ -1775,6 +2361,225 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                   }
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
                 />
+              </div>
+            </div>
+
+            {/* Multi-Branch & Multi-Region Delegation Control for Other Admins */}
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Multi-Branch &amp; Multi-Region Admin Access Policy
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Decide whether other school administrators can create branches, assign multiple regions per branch, and switch campuses based on their plan tier or price.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid sm:grid-cols-3 gap-3">
+                {(
+                  [
+                    {
+                      id: 'super_admin_only',
+                      title: 'Super Admin Only',
+                      desc: 'Only Super Administrators can create branches or assign multiple regions.',
+                    },
+                    {
+                      id: 'tier_or_paid',
+                      title: 'By Pricing Tier / Paid Addon',
+                      desc: 'Other Admins unlock multi-branch & multi-region if on a qualifying tier or paid plan.',
+                    },
+                    {
+                      id: 'all_admins',
+                      title: 'All School Admins',
+                      desc: 'Every school Admin can create branches & assign multiple regions freely.',
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const selected = (draft.pricing.multiBranchAdminAccess || 'tier_or_paid') === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        commitDraft(
+                          {
+                            ...draft,
+                            pricing: {
+                              ...draft.pricing,
+                              multiBranchAdminAccess: opt.id as MultiBranchAdminAccessMode,
+                            },
+                          },
+                          `Set multi-branch admin access to "${opt.title}"`
+                        )
+                      }
+                      className={`text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${
+                        selected
+                          ? 'border-[#3B5BDB] ring-2 ring-[#3B5BDB]/20 bg-blue-50/40 dark:bg-blue-950/20'
+                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="text-xs font-bold text-slate-900 dark:text-slate-100">{opt.title}</div>
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">{opt.desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Editable Pricing Tiers Table */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    Subscription Pricing Tiers &amp; Multi-Region Quotas
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextTier: PricingTierConfig = {
+                        id: `tier-${Date.now().toString(36)}`,
+                        name: `Custom Tier ${(draft.pricing.tiers?.length || 0) + 1}`,
+                        description: 'Custom multi-branch & region plan',
+                        monthlyPriceZar: 1999,
+                        annualPriceZar: 19990,
+                        includedBranches: 3,
+                        maxRegionsPerBranch: 3,
+                        allowMultiBranchAdmin: true,
+                        allowMultiRegionBranches: true,
+                        includedAddonIds: ['addon-multi-branch'],
+                      };
+                      setDraft({
+                        ...draft,
+                        pricing: {
+                          ...draft.pricing,
+                          tiers: [...(draft.pricing.tiers || []), nextTier],
+                        },
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    Add pricing tier
+                  </button>
+                </div>
+
+                <div className="grid md:grid-cols-3 gap-3">
+                  {(draft.pricing.tiers || []).map((tier, idx) => (
+                    <div
+                      key={tier.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0F172A] p-3.5 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <input
+                          aria-label={`Tier ${idx + 1} name`}
+                          value={tier.name}
+                          onChange={(e) => {
+                            const nextTiers = (draft.pricing.tiers || []).map((t) =>
+                              t.id === tier.id ? { ...t, name: e.target.value } : t
+                            );
+                            setDraft({ ...draft, pricing: { ...draft.pricing, tiers: nextTiers } });
+                          }}
+                          className="flex-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-bold text-slate-900 dark:text-slate-100"
+                        />
+                        {(draft.pricing.tiers?.length || 0) > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextTiers = (draft.pricing.tiers || []).filter((t) => t.id !== tier.id);
+                              setDraft({ ...draft, pricing: { ...draft.pricing, tiers: nextTiers } });
+                            }}
+                            aria-label={`Remove ${tier.name}`}
+                            className="text-slate-400 hover:text-red-500 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                          Monthly (ZAR)
+                          <input
+                            type="number"
+                            min={0}
+                            value={tier.monthlyPriceZar}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value) || 0);
+                              const nextTiers = (draft.pricing.tiers || []).map((t) =>
+                                t.id === tier.id ? { ...t, monthlyPriceZar: val } : t
+                              );
+                              setDraft({ ...draft, pricing: { ...draft.pricing, tiers: nextTiers } });
+                            }}
+                            className="mt-0.5 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-mono text-slate-900 dark:text-slate-100"
+                          />
+                        </label>
+                        <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                          Annual (ZAR)
+                          <input
+                            type="number"
+                            min={0}
+                            value={tier.annualPriceZar}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value) || 0);
+                              const nextTiers = (draft.pricing.tiers || []).map((t) =>
+                                t.id === tier.id ? { ...t, annualPriceZar: val } : t
+                              );
+                              setDraft({ ...draft, pricing: { ...draft.pricing, tiers: nextTiers } });
+                            }}
+                            className="mt-0.5 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-mono text-slate-900 dark:text-slate-100"
+                          />
+                        </label>
+                        <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                          Branches incl.
+                          <input
+                            type="number"
+                            min={1}
+                            value={tier.includedBranches}
+                            onChange={(e) => {
+                              const val = Math.max(1, Number(e.target.value) || 1);
+                              const nextTiers = (draft.pricing.tiers || []).map((t) =>
+                                t.id === tier.id ? { ...t, includedBranches: val } : t
+                              );
+                              setDraft({ ...draft, pricing: { ...draft.pricing, tiers: nextTiers } });
+                            }}
+                            className="mt-0.5 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-mono text-slate-900 dark:text-slate-100"
+                          />
+                        </label>
+                        <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+                          Max regions/branch
+                          <input
+                            type="number"
+                            min={1}
+                            value={tier.maxRegionsPerBranch}
+                            onChange={(e) => {
+                              const val = Math.max(1, Number(e.target.value) || 1);
+                              const nextTiers = (draft.pricing.tiers || []).map((t) =>
+                                t.id === tier.id ? { ...t, maxRegionsPerBranch: val } : t
+                              );
+                              setDraft({ ...draft, pricing: { ...draft.pricing, tiers: nextTiers } });
+                            }}
+                            className="mt-0.5 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-mono text-slate-900 dark:text-slate-100"
+                          />
+                        </label>
+                      </div>
+                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
+                        <input
+                          type="checkbox"
+                          checked={tier.allowMultiBranchAdmin}
+                          onChange={(e) => {
+                            const nextTiers = (draft.pricing.tiers || []).map((t) =>
+                              t.id === tier.id
+                                ? { ...t, allowMultiBranchAdmin: e.target.checked, allowMultiRegionBranches: e.target.checked }
+                                : t
+                            );
+                            setDraft({ ...draft, pricing: { ...draft.pricing, tiers: nextTiers } });
+                          }}
+                          className="w-3.5 h-3.5 accent-[#3B5BDB]"
+                        />
+                        Allow Admins to use Multi-Branch &amp; Multi-Region
+                      </label>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           </section>
@@ -1882,6 +2687,72 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                 Save branding
               </button>
             </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className="h-16 w-40 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-2 flex items-center justify-center shrink-0">
+                  <img
+                    src={draft.brandLogoUrl || DEFAULT_BRAND_LOGO}
+                    alt={draft.brandName}
+                    referrerPolicy="no-referrer"
+                    className="max-h-12 w-auto object-contain"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    Website &amp; Dashboard Logo {canSuperToggle ? '(Super Admin editable)' : '(Super Admin only)'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Appears in the sidebar, Home Page showcase, and sign-in header. Accepts PNG, JPEG, or WebP.
+                  </p>
+                  <p className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
+                    {draft.brandLogoUrl || DEFAULT_BRAND_LOGO}
+                  </p>
+                </div>
+              </div>
+              {canSuperToggle && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3 py-2 text-xs font-semibold cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    {uploadingSlot === 'brand_logo' ? 'Uploading…' : 'Upload & replace logo'}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="sr-only"
+                      disabled={uploadingSlot !== null}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        void handleUploadImageSlot('brand_logo', file);
+                      }}
+                    />
+                  </label>
+                  {draft.brandLogoUrl && draft.brandLogoUrl !== DEFAULT_BRAND_LOGO && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        commitDraft(
+                          { ...draft, brandLogoUrl: DEFAULT_BRAND_LOGO },
+                          'Reset website logo to default'
+                        )
+                      }
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Reset default
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {uploadError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3.5 py-2 text-xs font-medium text-red-700 dark:text-red-300"
+              >
+                {uploadError}
+              </div>
+            )}
 
             <div className="grid sm:grid-cols-2 gap-4">
               <div>
@@ -2017,54 +2888,131 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
               </button>
             </form>
           </section>
+
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-4">
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              Active operational regions
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Manage regions available across Branches, user profiles, and school onboarding. A single branch can serve multiple regions.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {getAllAvailableRegions(draft).map((reg) => (
+                <div
+                  key={reg}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200"
+                >
+                  <span>{reg}</span>
+                  {getAllAvailableRegions(draft).length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        commitDraft(
+                          {
+                            ...draft,
+                            customRegions: getAllAvailableRegions(draft).filter((r) => r !== reg),
+                          },
+                          `Removed region "${reg}"`
+                        )
+                      }
+                      aria-label={`Remove region ${reg}`}
+                      className="text-slate-400 hover:text-red-500 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cleaned = newRegion.trim();
+                const curr = getAllAvailableRegions(draft);
+                if (!cleaned || cleaned === 'All Regions' || curr.includes(cleaned)) return;
+                commitDraft(
+                  { ...draft, customRegions: [...curr, cleaned] },
+                  `Added region "${cleaned}"`
+                );
+                setNewRegion('');
+              }}
+              className="flex gap-2 max-w-md"
+            >
+              <input
+                value={newRegion}
+                onChange={(e) => setNewRegion(e.target.value)}
+                placeholder="Add new region (e.g. Eastern Cape)"
+                className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3.5 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                Add region
+              </button>
+            </form>
+          </section>
         </div>
       )}
 
-      {/* TAB 5: ROLE MATRIX */}
+      {/* TAB 5: ROLE MATRIX & CUSTOM ROLES */}
       {tab === 'roles' && (
-        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Role capability matrix & profile overrides
-              </h2>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Review default permissions per role or jump to Users & RBAC to customize individual profile limits (navigation sections, courses, tools, video playback, and assistant access).
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('users')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3.5 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-              Manage user profile limits
-            </button>
-          </div>
+        <div className="space-y-6">
+          <CustomRolesManager
+            customRoles={draft.customRoles || []}
+            sectionLabels={NAV_LABELS_SHORT}
+            canSuperToggle={canSuperToggle}
+            onSaveCustomRoles={(nextRoles: CustomRoleDefinition[], auditLabel: string) =>
+              commitDraft({ ...draft, customRoles: nextRoles }, auditLabel)
+            }
+            onNavigateToUsers={() => onNavigate('users')}
+          />
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400">
-                  <th className="py-2.5 px-3">Role</th>
-                  <th className="py-2.5 px-3">Permission scopes</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {(Object.keys(ROLE_LABELS) as RoleKey[]).map((rk) => (
-                  <tr key={rk}>
-                    <td className="py-3 px-3 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                      {ROLE_LABELS[rk]}
-                    </td>
-                    <td className="py-3 px-3 font-mono text-slate-600 dark:text-slate-300">
-                      {(ROLE_PERMISSIONS[rk] || []).join(' · ')}
-                    </td>
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Built-in role capability matrix &amp; profile overrides
+                </h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Review default permissions per role or jump to Users &amp; RBAC to assign custom roles and profile limits.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('users')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3.5 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                Manage user profile limits
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400">
+                    <th className="py-2.5 px-3">Role</th>
+                    <th className="py-2.5 px-3">Permission scopes</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {(Object.keys(ROLE_LABELS) as RoleKey[]).map((rk) => (
+                    <tr key={rk}>
+                      <td className="py-3 px-3 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                        {ROLE_LABELS[rk]}
+                      </td>
+                      <td className="py-3 px-3 font-mono text-slate-600 dark:text-slate-300">
+                        {(ROLE_PERMISSIONS[rk] || []).join(' · ')}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
       )}
 
       {/* TAB 6: SUPER ADMIN IMAGE-BASED DOCUMENTATION */}

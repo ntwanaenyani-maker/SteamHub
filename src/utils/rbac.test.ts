@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canAccessSection,
+  canAddOrManageLearners,
+  canAllocateCoursesOrModules,
+  canAllocateLearners,
   canBroadcastNotifications,
   canCreateRole,
   canManageUsers,
@@ -12,12 +15,16 @@ import {
   isAddonAccessibleForSchool,
   isAddonEnabled,
   isAdminRole,
+  isCourseAssignedToTeacher,
+  isLearnerLinkedToActor,
   isSafeActionTarget,
   isSectionEnabledByAddons,
   isSuperAdmin,
   resolveScopedBranchId,
 } from './rbac';
 import { createDefaultSiteConfig } from '../data/defaultSiteConfig';
+import { resolveHubAdminSourceUrl, resolveHubFallbackUrl } from '../data/hubFallbackUrls';
+import { applyAllCustomRoleRecommendations } from './customRoles';
 import type { AddonConfig, SchoolOrganization, UserRecord } from '../types/steamhub';
 
 test('super_admin has wildcard permission and can create any role', () => {
@@ -216,4 +223,137 @@ test('multi-school paid addon gating restricts unpaid school sections unless pri
     true
   );
 });
+
+test('custom roles apply all recommendations and scope navigation without escalating non-admin tiers', () => {
+  const built = applyAllCustomRoleRecommendations({
+    id: 'role-bus-lead',
+    name: 'Bus & Transport Lead',
+    description: 'Manages Loctransie GPS routes',
+    baseRole: 'teacher',
+    allowedSections: ['transport_tracker', 'settings', 'audit'],
+    permissions: ['*', 'notifications:send'],
+    canViewVideos: false,
+    canUseAssistant: true,
+    canSaveOffline: true,
+    canEditProfile: true,
+  });
+
+  // Escalation guard strips settings/audit and wildcard *
+  assert.equal(built.allowedSections.includes('settings'), false);
+  assert.equal(built.allowedSections.includes('audit'), false);
+  assert.equal(built.permissions.includes('*'), false);
+
+  // Core workspace anchors & smart companion pairing (transport_tracker -> messages + notifications)
+  assert.equal(built.allowedSections.includes('home'), true);
+  assert.equal(built.allowedSections.includes('overview'), true);
+  assert.equal(built.allowedSections.includes('profile'), true);
+  assert.equal(built.allowedSections.includes('messages'), true);
+  assert.equal(built.allowedSections.includes('notifications'), true);
+  assert.equal(built.requireTwoFactor, true);
+  assert.equal(built.auditTagged, true);
+  assert.equal(built.recommendationsApplied.length, 6);
+
+  const cfg = createDefaultSiteConfig();
+  const customUser: UserRecord = {
+    id: 'u-bus-1',
+    username: 'driver.sipho',
+    displayName: 'Sipho Driver',
+    email: 'driver@steam4kids.example',
+    role: 'teacher',
+    customRoleId: built.id,
+    status: 'active',
+    region: 'Gauteng North',
+    avatarEmoji: '🚌',
+    points: 0,
+    streakDays: 1,
+    courseIds: [],
+    appIds: [],
+    linkedLearnerIds: [],
+    lastActiveAt: '2026-12-23T00:00:00Z',
+    createdAt: '2026-12-23T00:00:00Z',
+  };
+
+  const sections = getEffectiveSections('teacher', customUser, cfg.addons, null, false, [built]);
+  assert.equal(sections.includes('transport_tracker'), true);
+  assert.equal(sections.includes('messages'), true);
+  assert.equal(sections.includes('settings'), false);
+});
+
+test('teachers only access linked learners and assigned courses, and cannot allocate learners, courses, or modules', () => {
+  const teacher: UserRecord = {
+    id: 'u-teacher-test',
+    username: 'teacher.sipho',
+    displayName: 'Sipho Dlamini',
+    email: 'sipho@steam4kids.example',
+    role: 'teacher',
+    status: 'active',
+    region: 'Gauteng North',
+    avatarEmoji: '👨🏽‍🏫',
+    points: 0,
+    streakDays: 5,
+    courseIds: ['Coding Foundations', 'Robotics 1'],
+    appIds: ['makecode', 'tinkercad'],
+    linkedLearnerIds: ['u-learner-1', 'u-learner-2'],
+    lastActiveAt: '2026-12-23T00:00:00Z',
+    createdAt: '2026-12-23T00:00:00Z',
+  };
+
+  // Linked learner scoping
+  assert.equal(isLearnerLinkedToActor('teacher', teacher, 'u-learner-1'), true);
+  assert.equal(isLearnerLinkedToActor('teacher', teacher, 'u-learner-2'), true);
+  assert.equal(isLearnerLinkedToActor('teacher', teacher, 'u-learner-3'), false);
+  assert.equal(isLearnerLinkedToActor('admin', teacher, 'u-learner-3'), true);
+
+  // Assigned course scoping
+  assert.equal(isCourseAssignedToTeacher('teacher', teacher, 'Robotics 1'), true);
+  assert.equal(isCourseAssignedToTeacher('teacher', teacher, 'Coding Foundations'), true);
+  assert.equal(isCourseAssignedToTeacher('teacher', teacher, 'Web Design'), false);
+
+  // Teacher blocked from adding/allocating learners, courses, or modules
+  assert.equal(canAddOrManageLearners('teacher'), false);
+  assert.equal(canAllocateLearners('teacher'), false);
+  assert.equal(canAllocateCoursesOrModules('teacher'), false);
+  assert.equal(canCreateRole('teacher', 'learner'), false);
+  assert.equal(canAccessSection('teacher', 'users'), false);
+  assert.equal(canAccessSection('teacher', 'settings'), false);
+
+  // Admin & Super Admin retain allocation permissions
+  assert.equal(canAddOrManageLearners('admin'), true);
+  assert.equal(canAllocateLearners('admin'), true);
+  assert.equal(canAllocateCoursesOrModules('admin'), true);
+  assert.equal(canAllocateLearners('super_admin'), true);
+  assert.equal(canAllocateCoursesOrModules('super_admin'), true);
+});
+
+test('static Netlify hub fallback URLs resolve safely for built-in and custom apps including tinkercad joinclass link', () => {
+  assert.equal(
+    resolveHubFallbackUrl({ id: 'tinkercad', framePolicy: 'direct' }),
+    'https://www.tinkercad.com/joinclass/BUHAXP8AA'
+  );
+  assert.equal(
+    resolveHubFallbackUrl({ id: 'makecode', framePolicy: 'direct' }),
+    'https://makecode.microbit.org/'
+  );
+  assert.equal(
+    resolveHubFallbackUrl({
+      id: 'app-custom-1',
+      url: 'https://www.geogebra.org/classic',
+      framePolicy: 'direct',
+    }),
+    'https://www.geogebra.org/classic'
+  );
+  assert.equal(
+    resolveHubFallbackUrl({
+      id: 'app-bad',
+      url: 'javascript:alert(1)',
+      framePolicy: 'direct',
+    }),
+    undefined
+  );
+  assert.equal(
+    resolveHubAdminSourceUrl({ id: 'scratch' }),
+    'https://scratch.mit.edu/'
+  );
+});
+
 

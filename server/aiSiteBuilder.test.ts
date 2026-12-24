@@ -68,3 +68,92 @@ test('getAiBuilderProviderStatuses exposes Gemini, OpenCode, and Kilo status saf
   );
   assert.equal(statuses[0].model, 'gemini-helium');
 });
+
+test('parseAndSanitizeAiEditPlan clamps infrastructure quotas, filters unsafe nav links, and sanitizes modules & roles', () => {
+  const sample = JSON.stringify({
+    summary: 'Provisioned Safety Ledger module, Edge Mirror, and Lab Prefect role.',
+    generalPatch: {
+      brandName: 'SteamHub Academy',
+      accentColor: 'teal',
+      maintenanceBannerEnabled: true,
+      maintenanceBannerText: 'Lab audit Friday.',
+      addCourses: ['Quantum Computing Club', 'Robotics Engineering'],
+    },
+    infrastructurePatch: {
+      environmentLabel: 'production-za',
+      maxUploadSizeMb: 9999,
+      apiRateLimitPerMinute: 5,
+      featureFlags: { enableCustomModules: true, enableAuditExport: true },
+      addCustomSettings: [
+        { key: 'kiosk mode!', label: 'Kiosk Lock', value: 'true', category: 'Feature' },
+      ],
+      addNavLinks: [
+        { label: 'Bad Script', target: 'javascript:alert(1)' },
+        { label: 'Forms', target: '#section:forms' },
+      ],
+      addInfrastructureModules: [
+        {
+          name: 'Cape Town Media Mirror',
+          description: 'Regional edge cache for offline video streams',
+          kind: 'cdn_cache',
+          regionScope: 'Western Cape',
+        },
+      ],
+    },
+    newCustomModule: {
+      name: 'Lab Chemical Safety Ledger',
+      slug: 'Lab Safety!',
+      navLabel: 'Lab Safety',
+      description: 'Tracks chemistry kit inspections',
+      category: 'Operations',
+      moduleType: 'tracker',
+      kpis: [{ label: 'Inspected', value: '18', hint: 'This month' }],
+      checklistItems: [{ label: 'Verify eyewash station', owner: 'Safety Officer' }],
+      fields: [
+        { id: 'item', label: 'Kit Name', type: 'text', required: true },
+        { id: 'rating', label: 'Condition', type: 'select', options: ['Good', 'Service'] },
+      ],
+      seedEntries: [
+        {
+          status: 'Active',
+          valuesJson: JSON.stringify({ 'Kit Name': 'Acid Base Locker A', Condition: 'Good' }),
+        },
+      ],
+      quickActions: [
+        { label: 'Unsafe', target: 'data:text/html,<script>' },
+        { label: 'Open Content', target: '#section:content' },
+      ],
+    },
+    newCustomRole: {
+      name: 'Makerspace Steward',
+      description: 'Assists in lab equipment tracking',
+      baseRole: 'teacher',
+      allowedSections: ['home', 'custom_module', 'content', 'settings', 'audit'],
+      permissions: ['*', 'courses:read'],
+    },
+  });
+
+  const plan = parseAndSanitizeAiEditPlan(sample, 'gemini', 'gemini-helium');
+  assert.ok(plan);
+  assert.equal(plan.generalPatch?.accentColor, 'teal');
+  assert.deepEqual(plan.generalPatch?.addCourses, ['Quantum Computing Club', 'Robotics Engineering']);
+
+  assert.equal(plan.infrastructurePatch?.maxUploadSizeMb, 250);
+  assert.equal(plan.infrastructurePatch?.apiRateLimitPerMinute, 30);
+  assert.equal(plan.infrastructurePatch?.addCustomSettings?.[0].key, 'KIOSK_MODE_');
+  assert.equal(plan.infrastructurePatch?.addNavLinks?.[0].target, '#section:overview');
+  assert.equal(plan.infrastructurePatch?.addNavLinks?.[1].target, '#section:forms');
+  assert.equal(plan.infrastructurePatch?.addInfrastructureModules?.[0].kind, 'cdn_cache');
+
+  assert.equal(plan.newCustomModule?.slug, 'lab-safety');
+  assert.equal(plan.newCustomModule?.seedEntries?.[0].values['Kit Name'], 'Acid Base Locker A');
+  assert.equal(plan.newCustomModule?.quickActions?.[0].target, '#section:overview');
+  assert.equal(plan.newCustomModule?.quickActions?.[1].target, '#section:content');
+
+  assert.ok(plan.newCustomRole);
+  assert.ok(!plan.newCustomRole!.allowedSections.includes('settings'));
+  assert.ok(!plan.newCustomRole!.allowedSections.includes('audit'));
+  assert.ok(plan.newCustomRole!.allowedSections.includes('custom_module'));
+  assert.deepEqual(plan.newCustomRole!.permissions, ['courses:read']);
+});
+

@@ -26,8 +26,7 @@ const DEFAULT_HUB_APPS: ServerHubAppEntry[] = [
   {
     id: 'tinkercad',
     name: 'Tinkercad 3D & Circuits',
-    url: 'https://www.tinkercad.com/',
-    embedUrl: 'https://wokwi.com/projects/new/arduino-uno',
+    url: 'https://www.tinkercad.com/joinclass/BUHAXP8AA',
     framePolicy: 'direct',
   },
   {

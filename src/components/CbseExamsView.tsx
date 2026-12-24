@@ -7,7 +7,7 @@ import type {
   RoleKey,
   UserRecord,
 } from '../types/steamhub';
-import { isAdminRole } from '../utils/rbac';
+import { isAdminRole, isLearnerLinkedToActor } from '../utils/rbac';
 
 interface CbseExamsViewProps {
   exams: CbseExamRecord[];
@@ -40,11 +40,8 @@ export const CbseExamsView: React.FC<CbseExamsViewProps> = ({
   const visibleExams = useMemo(() => {
     return exams.filter((ex) => {
       if (effectiveRole === 'learner') return ex.learnerId === activeUser.id;
-      if (effectiveRole === 'parent') {
-        return (
-          activeUser.linkedLearnerIds.includes(ex.learnerId) ||
-          ex.learnerId === 'u-learner-1'
-        );
+      if (effectiveRole === 'teacher' || effectiveRole === 'parent') {
+        return isLearnerLinkedToActor(effectiveRole, activeUser, ex.learnerId);
       }
       if (scopedBranchId !== 'all' && ex.branchId !== scopedBranchId) return false;
       return true;

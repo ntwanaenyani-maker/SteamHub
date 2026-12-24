@@ -69,9 +69,10 @@ service cloud.firestore {
 
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'status', 'region']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'role', 'status', 'region', 'avatarEmoji', 'avatarUrl', 'bio', 'points', 'streakDays', 'courseIds', 'appIds', 'linkedLearnerIds', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'nickname', 'role', 'status', 'region', 'avatarEmoji', 'avatarUrl', 'bio', 'points', 'streakDays', 'courseIds', 'appIds', 'linkedLearnerIds', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        (!('nickname' in data) || (data.nickname is string && data.nickname.size() <= 60)) &&
         isValidRole(data.role) &&
         data.status in ['active', 'disabled'] &&
         data.region is string && data.region.size() <= 80 &&
@@ -190,6 +191,11 @@ service cloud.firestore {
         (!('detail' in data) || (data.detail is string && data.detail.size() <= 300));
     }
 
+    function hasNoContactPii(text) {
+      return !(text.matches('.*[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}.*')) &&
+        !(text.matches('.*[0-9]([ \\t().\\-]*[0-9]){6,}.*'));
+    }
+
     function isValidMessage(data) {
       return data.keys().hasAll(['id', 'senderId', 'senderName', 'recipientId', 'subject', 'body']) &&
         data.keys().hasOnly(['id', 'senderId', 'senderName', 'recipientId', 'recipientName', 'subject', 'body', 'createdAt']) &&
@@ -197,8 +203,8 @@ service cloud.firestore {
         data.senderId is string && data.senderId.size() <= 128 &&
         data.senderName is string && data.senderName.size() <= 120 &&
         data.recipientId is string && data.recipientId.size() <= 128 &&
-        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 140 &&
-        data.body is string && data.body.size() >= 1 && data.body.size() <= 1500 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 140 && hasNoContactPii(data.subject) &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1500 && hasNoContactPii(data.body) &&
         (!('recipientName' in data) || (data.recipientName is string && data.recipientName.size() <= 120));
     }
 
@@ -215,9 +221,10 @@ service cloud.firestore {
         (
           isOwner(userId) &&
           incoming().uid == existing().uid &&
+          incoming().displayName == existing().displayName &&
           incoming().role == existing().role &&
           incoming().status == existing().status &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarEmoji', 'avatarUrl', 'bio', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'avatarEmoji', 'avatarUrl', 'bio', 'updatedAt'])
         )
       );
       allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;

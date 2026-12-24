@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Plus, Search, Download, UserCheck, UserX, SlidersHorizontal, X, Shield } from 'lucide-react';
 import type {
   BranchRecord,
+  CustomRoleDefinition,
   NavSection,
   RegionName,
   RoleKey,
@@ -13,6 +14,8 @@ import {
   ALL_ASSIGNABLE_SECTIONS,
   ROLE_LABELS,
   ROLE_NAVIGATION,
+  canAddOrManageLearners,
+  canAllocateLearners,
   canCreateRole,
   isAdminRole,
   resolveUserBranchId,
@@ -25,6 +28,7 @@ import { Avatar } from './Avatar';
 interface UsersAdminViewProps {
   users: UserRecord[];
   branches?: BranchRecord[];
+  customRoles?: CustomRoleDefinition[];
   scopedBranchId?: string;
   apps: SteamApp[];
   availableCourses: string[];
@@ -35,19 +39,21 @@ interface UsersAdminViewProps {
     username: string;
     email: string;
     role: RoleKey;
+    customRoleId?: string;
     region: Exclude<RegionName, 'All Regions'>;
     branchId?: string;
     courseIds?: string[];
     appIds?: string[];
     accessPolicy?: UserAccessPolicy;
   }) => void;
-  onUpdateRole: (userId: string, role: RoleKey) => void;
+  onUpdateRole: (userId: string, role: RoleKey, customRoleId?: string) => void;
   onToggleStatus: (userId: string) => void;
   onUpdateAccessPolicy: (
     userId: string,
     payload: {
       courseIds: string[];
       appIds: string[];
+      linkedLearnerIds?: string[];
       accessPolicy?: UserAccessPolicy;
     }
   ) => void;
@@ -91,6 +97,7 @@ const SECTION_LABELS: Record<NavSection, string> = {
   tutor_marketplace: 'Tutors & Volunteers',
   mobile_app: 'Mobile App',
   pages: 'Custom Pages',
+  custom_module: 'Workspace Modules',
   forms: 'Campus Forms',
   groups: 'Groups',
   users: 'Users & RBAC',
@@ -111,6 +118,7 @@ function defaultSectionsForRole(role: RoleKey): NavSection[] {
 export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
   users,
   branches = [],
+  customRoles = [],
   scopedBranchId = 'all',
   apps,
   availableCourses,
@@ -131,6 +139,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<RoleKey>('learner');
+  const [customRoleId, setCustomRoleId] = useState<string>('');
   const [region, setRegion] = useState<Exclude<RegionName, 'All Regions'>>('Gauteng North');
   const [createPreset, setCreatePreset] = useState<'standard' | 'focused' | 'readonly'>('standard');
 
@@ -143,10 +152,13 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
   const [draftCanUseAssistant, setDraftCanUseAssistant] = useState(true);
   const [draftCanSaveOffline, setDraftCanSaveOffline] = useState(true);
   const [draftCanEditProfile, setDraftCanEditProfile] = useState(true);
+  const [draftLinkedLearners, setDraftLinkedLearners] = useState<string[]>([]);
   const [draftNotes, setDraftNotes] = useState('');
 
   const courseOptions = availableCourses.length > 0 ? availableCourses : [...COURSES];
-  const canAdmin = isAdminRole(effectiveRole);
+  const canAdmin = isAdminRole(effectiveRole) && canAddOrManageLearners(effectiveRole);
+  const canAllocate = canAllocateLearners(effectiveRole);
+  const learnerDirectory = useMemo(() => users.filter((u) => u.role === 'learner'), [users]);
 
   const visibleUsers = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -189,6 +201,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
     setDraftCanUseAssistant(u.accessPolicy?.canUseAssistant !== false);
     setDraftCanSaveOffline(u.accessPolicy?.canSaveOffline !== false);
     setDraftCanEditProfile(u.accessPolicy?.canEditProfile !== false);
+    setDraftLinkedLearners([...(u.linkedLearnerIds || [])]);
     setDraftNotes(u.accessPolicy?.notes || '');
   };
 
@@ -223,11 +236,13 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
 
   const handleSaveLimits = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingUser) return;
+    if (!editingUser || !canAllocate) return;
     const ensuredSections: NavSection[] = draftSections.length > 0 ? draftSections : ['home', 'profile'];
+    const canHoldLinkedLearners = editingUser.role === 'teacher' || editingUser.role === 'parent';
     onUpdateAccessPolicy(editingUser.id, {
       courseIds: draftCourses,
       appIds: draftApps,
+      ...(canHoldLinkedLearners ? { linkedLearnerIds: draftLinkedLearners } : {}),
       accessPolicy: {
         allowedSections: ensuredSections,
         canViewVideos: draftCanViewVideos,
@@ -242,6 +257,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canAdmin) return;
     if (!displayName.trim() || !username.trim()) return;
 
     let accessPolicy: UserAccessPolicy | undefined;
@@ -272,11 +288,27 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
       };
     }
 
+    const selectedCustom = customRoleId
+      ? customRoles.find((cr) => cr.id === customRoleId)
+      : undefined;
+
+    if (selectedCustom) {
+      accessPolicy = {
+        allowedSections: selectedCustom.allowedSections,
+        canViewVideos: selectedCustom.canViewVideos,
+        canUseAssistant: selectedCustom.canUseAssistant,
+        canSaveOffline: selectedCustom.canSaveOffline,
+        canEditProfile: selectedCustom.canEditProfile,
+        notes: `Custom role: ${selectedCustom.name}`,
+      };
+    }
+
     onCreateUser({
       displayName: displayName.trim(),
       username: username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, ''),
       email: email.trim() || `${username.trim().toLowerCase()}@steam4kids.example`,
-      role,
+      role: selectedCustom ? selectedCustom.baseRole : role,
+      ...(selectedCustom ? { customRoleId: selectedCustom.id } : {}),
       region,
       branchId:
         branches.find((b) => b.region === region)?.id ||
@@ -289,8 +321,17 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
     setUsername('');
     setEmail('');
     setRole('learner');
+    setCustomRoleId('');
     setCreatePreset('standard');
     setShowCreate(false);
+  };
+
+  const resolveRoleLabel = (u: UserRecord): string => {
+    if (u.customRoleId) {
+      const cr = customRoles.find((c) => c.id === u.customRoleId);
+      if (cr) return `${cr.name} (${ROLE_LABELS[u.role]})`;
+    }
+    return ROLE_LABELS[u.role];
   };
 
   const handleExport = () => {
@@ -299,7 +340,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
       u.displayName,
       u.username,
       u.email,
-      ROLE_LABELS[u.role],
+      resolveRoleLabel(u),
       u.region,
       u.status,
       u.accessPolicy ? 'Custom policy' : 'Standard role',
@@ -399,13 +440,37 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
             </label>
             <select
               id="usr-role"
-              value={role}
-              onChange={(e) => setRole(e.target.value as RoleKey)}
+              value={customRoleId ? `custom:${customRoleId}` : role}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val.startsWith('custom:')) {
+                  const id = val.slice('custom:'.length);
+                  const found = customRoles.find((cr) => cr.id === id);
+                  setCustomRoleId(id);
+                  if (found) setRole(found.baseRole);
+                } else {
+                  setCustomRoleId('');
+                  setRole(val as RoleKey);
+                }
+              }}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
             >
-              {ALL_ROLES.filter((r) => canCreateRole(effectiveRole, r)).map((r) => (
-                <option key={r} value={r}>{ROLE_LABELS[r]}</option>
-              ))}
+              <optgroup label="Standard Roles">
+                {ALL_ROLES.filter((r) => canCreateRole(effectiveRole, r)).map((r) => (
+                  <option key={r} value={r}>{ROLE_LABELS[r]}</option>
+                ))}
+              </optgroup>
+              {customRoles.length > 0 && (
+                <optgroup label="Custom Roles">
+                  {customRoles
+                    .filter((cr) => canCreateRole(effectiveRole, cr.baseRole))
+                    .map((cr) => (
+                      <option key={cr.id} value={`custom:${cr.id}`}>
+                        {cr.name} (Base: {ROLE_LABELS[cr.baseRole]})
+                      </option>
+                    ))}
+                </optgroup>
+              )}
             </select>
           </div>
           <div>
@@ -525,19 +590,49 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                   {canAdmin && u.id !== activeUser.id ? (
                     <select
                       aria-label={`Change role for ${u.displayName}`}
-                      value={u.role}
-                      onChange={(e) => onUpdateRole(u.id, e.target.value as RoleKey)}
+                      value={
+                        u.customRoleId && customRoles.some((cr) => cr.id === u.customRoleId)
+                          ? `custom:${u.customRoleId}`
+                          : u.role
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val.startsWith('custom:')) {
+                          const id = val.slice('custom:'.length);
+                          const cr = customRoles.find((item) => item.id === id);
+                          if (cr) {
+                            onUpdateRole(u.id, cr.baseRole, cr.id);
+                          }
+                        } else {
+                          onUpdateRole(u.id, val as RoleKey, undefined);
+                        }
+                      }}
                       className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-medium text-slate-800 dark:text-slate-200"
                     >
-                      {ALL_ROLES.map((r) => (
-                        <option key={r} value={r} disabled={!canCreateRole(effectiveRole, r) && r !== u.role}>
-                          {ROLE_LABELS[r]}
-                        </option>
-                      ))}
+                      <optgroup label="Standard Roles">
+                        {ALL_ROLES.map((r) => (
+                          <option key={r} value={r} disabled={!canCreateRole(effectiveRole, r) && r !== u.role}>
+                            {ROLE_LABELS[r]}
+                          </option>
+                        ))}
+                      </optgroup>
+                      {customRoles.length > 0 && (
+                        <optgroup label="Custom Roles">
+                          {customRoles.map((cr) => (
+                            <option
+                              key={cr.id}
+                              value={`custom:${cr.id}`}
+                              disabled={!canCreateRole(effectiveRole, cr.baseRole) && u.customRoleId !== cr.id}
+                            >
+                              {cr.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                     </select>
                   ) : (
                     <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      {ROLE_LABELS[u.role]}
+                      {resolveRoleLabel(u)}
                     </span>
                   )}
                 </td>
@@ -779,6 +874,34 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                 ))}
               </div>
             </div>
+
+            {canAllocate && (editingUser.role === 'teacher' || editingUser.role === 'parent') && (
+              <div>
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
+                  Linked learners ({draftLinkedLearners.length} selected)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto pr-1">
+                  {learnerDirectory.map((lrn) => (
+                    <label
+                      key={lrn.id}
+                      className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={draftLinkedLearners.includes(lrn.id)}
+                        onChange={() =>
+                          toggleItem(draftLinkedLearners, lrn.id, setDraftLinkedLearners)
+                        }
+                        className="accent-[#3B5BDB]"
+                      />
+                      <span className="truncate">
+                        {lrn.displayName} ({lrn.region})
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div>
               <label htmlFor="limit-notes" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">

@@ -21,7 +21,7 @@ import type {
   UserRecord,
 } from '../types/steamhub';
 import { ROLE_LABELS, formatZar, isAddonEnabled, isSafeActionTarget } from '../utils/rbac';
-import { HOME_THEME_EDITORIAL_IMAGE, createDefaultSiteConfig } from '../data/defaultSiteConfig';
+import { DEFAULT_BRAND_LOGO, HOME_THEME_EDITORIAL_IMAGE, createDefaultSiteConfig } from '../data/defaultSiteConfig';
 import { REGIONS } from '../data/seedData';
 import { signInWithGoogle } from '../lib/firebase';
 import { PWAInstallButton } from './PWAControls';
@@ -438,6 +438,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   const showcaseImage = lp.showcaseImageUrl || effectiveConfig.homePage.heroImageUrl;
+  const brandLogo = effectiveConfig.brandLogoUrl || DEFAULT_BRAND_LOGO;
+
+  const handleLogoHomeClick = () => {
+    setShowSchoolSignup(false);
+    setPending2fa(null);
+    setShowLegacyForm(false);
+    setMode('login');
+    setError(null);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   return (
     <div className="min-h-screen grid lg:grid-cols-12 bg-[#F6F7FA] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
@@ -463,11 +475,19 @@ export const LoginView: React.FC<LoginViewProps> = ({
         />
 
         <div className="relative z-10 p-10 flex items-center justify-between">
-          <img
-            src="/assets/aistudio/BackgroundEraser_20261224_101749522_d487e46b.png"
-            alt="STEAM for kids"
-            className="h-14 w-auto object-contain drop-shadow-sm"
-          />
+          <button
+            type="button"
+            onClick={handleLogoHomeClick}
+            aria-label={`Return to ${effectiveConfig.brandName} Home`}
+            className="inline-flex items-center rounded-lg focus:outline-none focus:ring-2 focus:ring-white/40 cursor-pointer"
+          >
+            <img
+              src={brandLogo}
+              alt={effectiveConfig.brandName}
+              referrerPolicy="no-referrer"
+              className="h-14 w-auto object-contain drop-shadow-sm"
+            />
+          </button>
           <span className="text-xs font-medium text-slate-200">
             {effectiveConfig.organizationTagline}
           </span>
@@ -500,14 +520,26 @@ export const LoginView: React.FC<LoginViewProps> = ({
       {/* Right sign-in panel */}
       <div className="lg:col-span-6 xl:col-span-5 flex flex-col">
         <div className="flex items-center justify-between px-6 py-5 sm:px-10">
-          <img
-            src="/assets/aistudio/BackgroundEraser_20261224_101749522_d487e46b.png"
-            alt="STEAM for kids"
-            className="h-11 w-auto lg:hidden object-contain"
-          />
-          <div className="hidden lg:block text-sm font-semibold text-slate-900 dark:text-slate-100">
+          <button
+            type="button"
+            onClick={handleLogoHomeClick}
+            aria-label={`Return to ${effectiveConfig.brandName} Home`}
+            className="lg:hidden inline-flex items-center rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40 cursor-pointer"
+          >
+            <img
+              src={brandLogo}
+              alt={effectiveConfig.brandName}
+              referrerPolicy="no-referrer"
+              className="h-11 w-auto object-contain"
+            />
+          </button>
+          <button
+            type="button"
+            onClick={handleLogoHomeClick}
+            className="hidden lg:block text-sm font-semibold text-slate-900 dark:text-slate-100 hover:text-[#3B5BDB] dark:hover:text-[#7493FF] transition-colors cursor-pointer"
+          >
             {effectiveConfig.brandName}
-          </div>
+          </button>
           <div className="flex items-center gap-2">
             <PWAInstallButton compact />
             <button

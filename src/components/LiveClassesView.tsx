@@ -11,6 +11,8 @@ import {
   ROLE_SHORT_LABELS,
   isAddonEnabled,
   isAdminRole,
+  isCourseAssignedToTeacher,
+  isLearnerLinkedToActor,
   isSafeActionTarget,
   resolveUserBranchId,
 } from '../utils/rbac';
@@ -41,7 +43,9 @@ export const LiveClassesView: React.FC<LiveClassesViewProps> = ({
 }) => {
   const zoomEnabled = isAddonEnabled(addons, 'addon-zoom-live');
   const gmeetEnabled = isAddonEnabled(addons, 'addon-gmeet-live');
-  const canSchedule = isAdminRole(effectiveRole) || effectiveRole === 'teacher';
+  const isTeacher = effectiveRole === 'teacher';
+  const canSchedule = isAdminRole(effectiveRole) || isTeacher;
+  const teacherAssignedCourses = activeUser.courseIds || [];
 
   const [providerFilter, setProviderFilter] = useState<'all' | LiveClassProvider>('all');
   const [selectedSessionId, setSelectedSessionId] = useState<string>(sessions[0]?.id || '');
@@ -50,7 +54,9 @@ export const LiveClassesView: React.FC<LiveClassesViewProps> = ({
   const defaultProvider: LiveClassProvider = zoomEnabled ? 'zoom' : 'gmeet';
   const [provider, setProvider] = useState<LiveClassProvider>(defaultProvider);
   const [title, setTitle] = useState('');
-  const [courseName, setCourseName] = useState('Robotics 1');
+  const [courseName, setCourseName] = useState(
+    isTeacher ? teacherAssignedCourses[0] || '' : 'Robotics 1'
+  );
   const [targetGrade, setTargetGrade] = useState('Grade 7 · Section A');
   const [targetRoles, setTargetRoles] = useState<RoleKey[]>(['learner', 'teacher']);
   const [scheduledFor, setScheduledFor] = useState('2027-01-22 10:00');
@@ -58,22 +64,34 @@ export const LiveClassesView: React.FC<LiveClassesViewProps> = ({
   const [meetingUrl, setMeetingUrl] = useState('https://zoom.us/j/9842201440');
   const [meetingCode, setMeetingCode] = useState('984-220-1440');
 
+  const resolvedCourseName = isTeacher
+    ? teacherAssignedCourses.includes(courseName)
+      ? courseName
+      : teacherAssignedCourses[0] || ''
+    : courseName;
+
   const visibleSessions = useMemo(() => {
     return sessions.filter((s) => {
       if (s.provider === 'zoom' && !zoomEnabled) return false;
       if (s.provider === 'gmeet' && !gmeetEnabled) return false;
       if (providerFilter !== 'all' && s.provider !== providerFilter) return false;
       if (scopedBranchId !== 'all' && s.branchId !== scopedBranchId) return false;
+      if (isTeacher && !isCourseAssignedToTeacher('teacher', activeUser, s.courseName, undefined, s.hostName)) {
+        return false;
+      }
       if (!canSchedule && !s.targetRoles.includes(effectiveRole)) return false;
       return true;
     });
-  }, [sessions, zoomEnabled, gmeetEnabled, providerFilter, scopedBranchId, canSchedule, effectiveRole]);
+  }, [sessions, zoomEnabled, gmeetEnabled, providerFilter, scopedBranchId, isTeacher, activeUser, canSchedule, effectiveRole]);
 
   const activeSession =
     visibleSessions.find((s) => s.id === selectedSessionId) || visibleSessions[0] || null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isTeacher && (!resolvedCourseName || !isCourseAssignedToTeacher('teacher', activeUser, resolvedCourseName))) {
+      return;
+    }
     const chosenProvider =
       provider === 'zoom' && !zoomEnabled
         ? 'gmeet'
@@ -88,7 +106,7 @@ export const LiveClassesView: React.FC<LiveClassesViewProps> = ({
     onCreateSession({
       provider: chosenProvider,
       title: title.trim(),
-      courseName: courseName.trim() || 'Robotics 1',
+      courseName: resolvedCourseName.trim() || 'Robotics 1',
       branchId: scopedBranchId === 'all' ? resolveUserBranchId(activeUser) : scopedBranchId,
       hostName: activeUser.displayName,
       targetGrade: targetGrade.trim() || 'All Grades',
@@ -226,12 +244,29 @@ export const LiveClassesView: React.FC<LiveClassesViewProps> = ({
               <label htmlFor="lc-course" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Course track
               </label>
-              <input
-                id="lc-course"
-                value={courseName}
-                onChange={(e) => setCourseName(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
-              />
+              {isTeacher ? (
+                <select
+                  id="lc-course"
+                  value={resolvedCourseName}
+                  onChange={(e) => setCourseName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                >
+                  {teacherAssignedCourses.length === 0 ? (
+                    <option value="">No assigned courses</option>
+                  ) : (
+                    teacherAssignedCourses.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))
+                  )}
+                </select>
+              ) : (
+                <input
+                  id="lc-course"
+                  value={courseName}
+                  onChange={(e) => setCourseName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              )}
             </div>
             <div>
               <label htmlFor="lc-time" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -399,30 +434,39 @@ export const LiveClassesView: React.FC<LiveClassesViewProps> = ({
 
           {!activeSession ? (
             <p className="text-xs text-slate-500">Select a live class to inspect attendance join logs.</p>
-          ) : activeSession.joinLogs.length === 0 ? (
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              No participants have joined this session yet. Clicking Join records attendance automatically.
-            </p>
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {activeSession.joinLogs.map((log) => (
-                <div key={log.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                  <div>
-                    <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
-                      {log.userName}
+          ) : (() => {
+            const visibleLogs = isTeacher
+              ? activeSession.joinLogs.filter(
+                  (log) =>
+                    log.role !== 'learner' ||
+                    isLearnerLinkedToActor('teacher', activeUser, log.userId)
+                )
+              : activeSession.joinLogs;
+            return visibleLogs.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                No linked participants have joined this session yet. Clicking Join records attendance automatically.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {visibleLogs.map((log) => (
+                  <div key={log.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                    <div>
+                      <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
+                        {log.userName}
+                      </div>
+                      <div className="text-slate-500 dark:text-slate-400">
+                        {ROLE_SHORT_LABELS[log.role]}
+                      </div>
                     </div>
-                    <div className="text-slate-500 dark:text-slate-400">
-                      {ROLE_SHORT_LABELS[log.role]}
-                    </div>
+                    <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {formatRelativeTime(log.joinedAt)}
+                    </span>
                   </div>
-                  <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    {formatRelativeTime(log.joinedAt)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
+                ))}
+              </div>
+            );
+          })()}
         </section>
       </div>
     </div>

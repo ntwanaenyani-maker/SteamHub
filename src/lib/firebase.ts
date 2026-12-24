@@ -111,6 +111,7 @@ export function buildUserRecordFromFirebase(
     id: fbUser.uid,
     username: existing?.username || usernameBase || fbUser.uid.slice(0, 10),
     displayName: (existing?.displayName || fbUser.displayName || fallbackName).slice(0, 120),
+    ...(existing?.nickname ? { nickname: existing.nickname.slice(0, 60) } : {}),
     email,
     role,
     status: existing?.status === 'disabled' ? 'disabled' : 'active',
@@ -139,6 +140,7 @@ export async function syncFirebaseUserProfile(fbUser: FirebaseUser): Promise<Use
       const d = snap.data() as Record<string, unknown>;
       existingData = {
         displayName: typeof d.displayName === 'string' ? d.displayName : undefined,
+        nickname: typeof d.nickname === 'string' ? d.nickname : undefined,
         role: typeof d.role === 'string' ? (d.role as RoleKey) : undefined,
         status: d.status === 'disabled' ? 'disabled' : 'active',
         region: typeof d.region === 'string' ? (d.region as UserRecord['region']) : undefined,

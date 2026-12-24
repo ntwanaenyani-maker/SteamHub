@@ -33,6 +33,9 @@ test('listHubApps hides url field when includeUrls is false and reveals only whe
   const visible = listHubApps(true);
   const makecode = visible.find((a) => a.id === 'makecode');
   assert.equal(makecode?.url, 'https://makecode.microbit.org/');
+  const tinkercad = getHubApp('tinkercad');
+  assert.equal(tinkercad?.url, 'https://www.tinkercad.com/joinclass/BUHAXP8AA');
+  assert.equal(tinkercad?.embedUrl, undefined);
 });
 
 test('registerHubApp and removeHubApp manage allowlisted apps safely', () => {
