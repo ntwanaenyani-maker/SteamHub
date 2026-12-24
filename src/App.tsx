@@ -32,6 +32,7 @@ import {
   Sparkles,
   DollarSign,
   Bus,
+  Utensils,
 } from 'lucide-react';
 import type {
   AppStateData,
@@ -108,6 +109,10 @@ import { ReportCardsView } from './components/ReportCardsView';
 import { StaffPayrollView } from './components/StaffPayrollView';
 import { ParentBookingView } from './components/ParentBookingView';
 import { LoctransieTransportView } from './components/LoctransieTransportView';
+import { CanteenWalletView } from './components/CanteenWalletView';
+import { SmartTimetableView } from './components/SmartTimetableView';
+import { DigitalLibraryView } from './components/DigitalLibraryView';
+import { AlumniMentorshipView } from './components/AlumniMentorshipView';
 import {
   AuditLogView,
   BillingView,
@@ -138,6 +143,10 @@ const NAV_META: Record<NavSection, { label: string; icon: React.ComponentType<{ 
   staff_payroll: { label: 'Staff Payroll', icon: Users },
   parent_booking: { label: 'Parent Bookings', icon: CalendarDays },
   transport_tracker: { label: 'Loctransie Transport', icon: Bus },
+  canteen_wallet: { label: 'Canteen Wallet', icon: Utensils },
+  smart_timetable: { label: 'Smart Timetable', icon: CalendarDays },
+  digital_library: { label: 'Digital Library', icon: BookOpen },
+  alumni_mentorship: { label: 'Alumni & Mentors', icon: GraduationCap },
   mobile_app: { label: 'Mobile App', icon: Smartphone },
   pages: { label: 'Custom Pages', icon: FileText },
   forms: { label: 'Campus Forms', icon: ClipboardList },
@@ -1443,6 +1452,22 @@ function SteamHubApp() {
 
           {section === 'transport_tracker' && (
             <LoctransieTransportView activeUser={activeUser} activeSchool={activeSchool} />
+          )}
+
+          {section === 'canteen_wallet' && (
+            <CanteenWalletView activeUser={activeUser} activeSchool={activeSchool} />
+          )}
+
+          {section === 'smart_timetable' && (
+            <SmartTimetableView activeUser={activeUser} activeSchool={activeSchool} />
+          )}
+
+          {section === 'digital_library' && (
+            <DigitalLibraryView activeUser={activeUser} activeSchool={activeSchool} />
+          )}
+
+          {section === 'alumni_mentorship' && (
+            <AlumniMentorshipView activeUser={activeUser} activeSchool={activeSchool} />
           )}
 
           {section === 'courses' && (

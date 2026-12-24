@@ -150,7 +150,7 @@ test('Super Admin role check, Multi Branch scoping, and Smart School feature swi
 
   const baseAddons = createDefaultSiteConfig().addons;
   const smartAddons = baseAddons.filter((a) => a.superAdminOnly);
-  assert.equal(smartAddons.length, 17);
+  assert.equal(smartAddons.length, 21);
 
   // Zoom OR Gmeet enables live_classes; disabling both removes live_classes
   const zoomOffOnly = baseAddons.map((a) =>
