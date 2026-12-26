@@ -285,7 +285,12 @@ export const HomePageView: React.FC<HomePageViewProps> = ({
               className="inline-flex items-center gap-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40 cursor-pointer"
             >
               <img
-                src={siteConfig.brandLogoUrl || DEFAULT_BRAND_LOGO}
+                src={
+                  siteConfig.homePageLogoUrl ||
+                  siteConfig.homePage.logoUrl ||
+                  siteConfig.brandLogoUrl ||
+                  DEFAULT_BRAND_LOGO
+                }
                 alt={siteConfig.brandName}
                 referrerPolicy="no-referrer"
                 className="h-11 w-auto max-w-[200px] object-contain"

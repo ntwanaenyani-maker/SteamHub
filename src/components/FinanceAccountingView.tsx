@@ -17,6 +17,29 @@ export const FinanceAccountingView: React.FC<FinanceAccountingViewProps> = ({ ac
   const [newStudent, setNewStudent] = useState('');
   const [newAmount, setNewAmount] = useState('3499');
   const [newGrade, setNewGrade] = useState('Grade 8');
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+
+  const handleDownloadReceipt = (inv: (typeof invoices)[number]) => {
+    const content = [
+      `TAX INVOICE / RECEIPT - ${inv.id}`,
+      `Institution: ${activeSchool?.name || 'SteamHub'}`,
+      `Student: ${inv.student}`,
+      `Grade: ${inv.grade}`,
+      `Amount (ZAR): R ${inv.amount.toLocaleString()}`,
+      `Due Date: ${inv.dueDate}`,
+      `Status: ${inv.status}`,
+    ].join('\n');
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${inv.id}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setActionNotice(`Downloaded tax invoice & receipt for ${inv.student} (${inv.id}).`);
+  };
 
   const handleCreateInvoice = (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,6 +82,22 @@ export const FinanceAccountingView: React.FC<FinanceAccountingViewProps> = ({ ac
           </button>
         </div>
       </div>
+
+      {actionNotice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-300"
+        >
+          <span>{actionNotice}</span>
+          <button
+            type="button"
+            onClick={() => setActionNotice(null)}
+            className="text-emerald-700 dark:text-emerald-300 font-semibold hover:underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="grid sm:grid-cols-3 gap-4">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-4 space-y-1 shadow-xs">
@@ -115,7 +154,7 @@ export const FinanceAccountingView: React.FC<FinanceAccountingViewProps> = ({ ac
                   <td className="py-3 px-3 text-right">
                     <button
                       type="button"
-                      onClick={() => alert(`Downloading SARS-compliant tax invoice & receipt for ${inv.student} (${inv.id})`)}
+                      onClick={() => handleDownloadReceipt(inv)}
                       className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                     >
                       <Download className="w-3 h-3" aria-hidden="true" />

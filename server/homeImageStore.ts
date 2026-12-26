@@ -9,7 +9,10 @@ export type HomeImageSlot =
   | 'flagship'
   | 'home_gallery'
   | 'login_showcase'
-  | 'brand_logo';
+  | 'brand_logo'
+  | 'dashboard_logo'
+  | 'home_logo'
+  | 'login_logo';
 
 export interface HomeImageValidationResult {
   mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
@@ -27,6 +30,9 @@ const VALID_SLOTS = new Set<HomeImageSlot>([
   'home_gallery',
   'login_showcase',
   'brand_logo',
+  'dashboard_logo',
+  'home_logo',
+  'login_logo',
 ]);
 const SAFE_FILENAME_RE = /^[a-z0-9_-]+\.(png|jpg|webp)$/;
 

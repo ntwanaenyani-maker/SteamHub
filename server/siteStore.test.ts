@@ -113,3 +113,90 @@ test('sanitizePlatformSettings sanitizes customModules and rejects javascript qu
   assert.equal(sanitized.customModules![0].quickActions?.length, 1);
   assert.equal(sanitized.customModules![0].quickActions?.[0].target, '#section:hub');
 });
+
+test('sanitizePlatformSettings preserves valid sidebarNavOverrides and page overrides while blocking invalid keys and unsafe links', () => {
+  const base = createDefaultSiteConfig();
+  const sanitized = sanitizePlatformSettings({
+    ...base,
+    customAppCategories: ['  Robotics  ', 'Robotics', 'Space Tech'],
+    sidebarNavOverrides: {
+      school_portal: { label: '  School  ', order: 2, hidden: false },
+      settings: { label: 'Admin Config', hidden: true },
+      overview: { label: 'X'.repeat(80) },
+      ['not_a_real_section' as never]: { label: 'Hacker Menu' },
+    },
+    sectionPageOverrides: {
+      school_portal: {
+        title: 'School Portal Home',
+        subtitle: 'Custom campus view',
+        eyebrow: 'Campus',
+      },
+      ['invalid_page' as never]: { title: 'Nope' },
+    },
+    pageDropdownOverrides: {
+      school_portal: {
+        regions: {
+          groupLabel: 'Provinces',
+          renamedItems: { Gauteng: 'Gauteng North' },
+          customItems: ['Limpopo', 'Limpopo', 'Free State'],
+          hiddenItems: ['Old Region'],
+        },
+      },
+    },
+    pageCustomItems: {
+      school_portal: [
+        { id: 'c1', label: 'Bad JS Link', value: 'javascript:alert(1)', kind: 'link' },
+        { id: 'c2', label: 'Safe Handbook', value: '#section:digital_library', kind: 'link' },
+        { id: 'c3', label: 'Term Notice', value: 'Term 2 starts Monday', kind: 'note' },
+      ],
+    },
+  });
+
+  assert.deepEqual(sanitized.customAppCategories, ['Robotics', 'Space Tech']);
+  assert.equal(sanitized.sidebarNavOverrides?.school_portal?.label, 'School');
+  assert.equal(sanitized.sidebarNavOverrides?.school_portal?.order, 2);
+  assert.equal(sanitized.sidebarNavOverrides?.settings?.label, 'Admin Config');
+  assert.equal(sanitized.sidebarNavOverrides?.settings?.hidden, false);
+  assert.equal(sanitized.sidebarNavOverrides?.overview?.label?.length, 40);
+  assert.equal((sanitized.sidebarNavOverrides as Record<string, unknown>)['not_a_real_section'], undefined);
+
+  assert.equal(sanitized.sectionPageOverrides?.school_portal?.title, 'School Portal Home');
+  assert.equal((sanitized.sectionPageOverrides as Record<string, unknown>)['invalid_page'], undefined);
+
+  assert.equal(sanitized.pageDropdownOverrides?.school_portal?.regions?.groupLabel, 'Provinces');
+  assert.equal(sanitized.pageDropdownOverrides?.school_portal?.regions?.renamedItems?.Gauteng, 'Gauteng North');
+  assert.deepEqual(sanitized.pageDropdownOverrides?.school_portal?.regions?.customItems, ['Limpopo', 'Free State']);
+
+  assert.equal(sanitized.pageCustomItems?.school_portal?.length, 2);
+  assert.equal(sanitized.pageCustomItems?.school_portal?.[0].label, 'Safe Handbook');
+  assert.equal(sanitized.pageCustomItems?.school_portal?.[1].label, 'Term Notice');
+});
+
+test('sanitizePlatformSettings preserves long Lesson Planner ui_labels up to 240 chars', () => {
+  const base = createDefaultSiteConfig();
+  const longSubtitle = 'A'.repeat(180);
+  const sanitized = sanitizePlatformSettings({
+    ...base,
+    pageDropdownOverrides: {
+      ai_lessons: {
+        ui_labels: {
+          renamedItems: {
+            pageTitle: 'Custom Curriculum Builder',
+            pageSubtitle: longSubtitle,
+            topicLabel: 'Unit Name',
+          },
+        },
+        grade_levels: {
+          customItems: ['University Year 1'],
+        },
+      },
+    },
+  });
+
+  assert.equal(sanitized.pageDropdownOverrides?.ai_lessons?.ui_labels?.renamedItems?.pageTitle, 'Custom Curriculum Builder');
+  assert.equal(sanitized.pageDropdownOverrides?.ai_lessons?.ui_labels?.renamedItems?.pageSubtitle?.length, 180);
+  assert.equal(sanitized.pageDropdownOverrides?.ai_lessons?.ui_labels?.renamedItems?.topicLabel, 'Unit Name');
+  assert.deepEqual(sanitized.pageDropdownOverrides?.ai_lessons?.grade_levels?.customItems, ['University Year 1']);
+});
+
+

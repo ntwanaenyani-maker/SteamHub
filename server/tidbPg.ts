@@ -37,6 +37,7 @@ const VALID_ROLES = new Set<RoleKey>([
   'learner',
   'parent',
   'billing_officer',
+  'driver',
 ]);
 
 const VALID_REGIONS = new Set<TiDbPgRegion>([

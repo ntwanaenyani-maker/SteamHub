@@ -76,7 +76,7 @@ export interface BranchRecord {
   subdomainSlug?: string;
 }
 
-export type AppCategory = 'Coding' | 'Robotics' | 'Design' | 'Science' | 'Maths' | 'Skills';
+export type AppCategory = string;
 
 export interface UserAccessPolicy {
   /** If defined, limits or customizes navigation tabs available to this user profile */
@@ -350,6 +350,7 @@ export interface HomeFactItem {
 }
 
 export interface HomePageConfig {
+  logoUrl?: string;
   theme: HomePageTheme;
   eyebrow: string;
   headline: string;
@@ -492,6 +493,7 @@ export interface WhatsAppConfig {
 }
 
 export interface LoginPageConfig {
+  logoUrl?: string;
   eyebrow: string;
   title: string;
   subtitle: string;
@@ -744,7 +746,33 @@ export interface LiveClassSession {
   joinLogs: LiveJoinLog[];
 }
 
-export type CbseGrade = 'A1' | 'A2' | 'B1' | 'B2' | 'C1' | 'C2' | 'D' | 'E';
+export type CbseGrade = 'A1' | 'A2' | 'B1' | 'B2' | 'C1' | 'C2' | 'D' | 'E' | string;
+
+export type EducationFrameworkKey = 'cbse' | 'caps_za' | 'ieb_za' | 'custom';
+
+export interface CurriculumGradeBand {
+  minPct: number;
+  label: string;
+  point: string;
+  description: string;
+}
+
+export interface CurriculumFrameworkConfig {
+  key: EducationFrameworkKey;
+  name: string;
+  subtitle: string;
+  weightLabel1: string;
+  weightMax1: number;
+  weightLabel2: string;
+  weightMax2: number;
+  weightLabel3: string;
+  weightMax3: number;
+  weightLabel4: string;
+  weightMax4: number;
+  passPct: number;
+  termOptions: string[];
+  gradeBands: CurriculumGradeBand[];
+}
 
 export interface CbseSubjectScore {
   id: string;
@@ -753,6 +781,7 @@ export interface CbseSubjectScore {
   notebook5: number;
   enrichment5: number;
   termExam80: number;
+  comment?: string;
 }
 
 export interface CbseExamRecord {
@@ -762,11 +791,15 @@ export interface CbseExamRecord {
   rollNumber: string;
   gradeSection: string;
   branchId: string;
-  term: 'Term 1' | 'Term 2';
+  frameworkKey?: EducationFrameworkKey;
+  term: string;
   termWeightPct: number;
   attendancePct: number;
   teacherRemarks: string;
   coScholasticGrade: 'A' | 'B' | 'C';
+  schoolNameOverride?: string;
+  principalName?: string;
+  dateIssued?: string;
   subjects: CbseSubjectScore[];
   updatedAt: string;
 }
@@ -812,6 +845,76 @@ export interface TimetableSlot {
   branchId: string;
 }
 
+export type SmartTimetableDay = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday';
+
+export interface SmartTimetableEntry {
+  id: string;
+  day: SmartTimetableDay;
+  time: string;
+  subject: string;
+  teacher: string;
+  room: string;
+  type: 'Core' | 'Lab' | 'Activity' | 'Break';
+}
+
+export interface SmartTimetableConfig {
+  id: string;
+  cohortName: string;
+  termLabel: string;
+  branchId?: string;
+  description?: string;
+  days: SmartTimetableDay[];
+  entries: SmartTimetableEntry[];
+  updatedAt: string;
+}
+
+export interface DigitalBookChapter {
+  id: string;
+  title: string;
+  pages: string[];
+}
+
+export interface DigitalBookItem {
+  id: string;
+  title: string;
+  author: string;
+  category: string;
+  pages: number;
+  format: string;
+  rating: number;
+  priceZar: number;
+  isFree?: boolean;
+  curriculumTag?: string;
+  description: string;
+  chapters: DigitalBookChapter[];
+}
+
+export interface BookAccessRecord {
+  bookId: string;
+  userId: string;
+  accessType: 'bought' | 'borrowed';
+  acquiredAt: string;
+  dueDate?: string;
+  pricePaidZar?: number;
+  savedOffline?: boolean;
+  savedOfflineAt?: string;
+  lastChapterIndex?: number;
+  lastPageIndex?: number;
+  bookmarks?: string[];
+}
+
+export interface SidebarNavOverride {
+  label?: string;
+  hidden?: boolean;
+  order?: number;
+}
+
+export interface SectionPageHeaderOverride {
+  title?: string;
+  subtitle?: string;
+  eyebrow?: string;
+}
+
 export interface AddonConfig {
   id: string;
   name: string;
@@ -852,6 +955,9 @@ export interface SystemPricingConfig {
   perRegionPriceAnnualZar?: number;
   includedBranches: number;
   trialDays: number;
+  allowTrialSignup?: boolean;
+  allowOfflinePaymentSignup?: boolean;
+  offlinePaymentInstructions?: string;
   allowSchoolSelfSignup: boolean;
   paymentGatewayLabel: string;
   multiBranchAdminAccess?: MultiBranchAdminAccessMode;
@@ -891,6 +997,9 @@ export interface SchoolOrganization {
   externalWebsiteUrl?: string;
   customHomePage?: SchoolCustomHomePage;
   subscriptionStatus: 'active' | 'pending_payment' | 'trial' | 'suspended';
+  paymentMethod?: 'online' | 'trial' | 'offline_eft' | 'offline_cash';
+  paymentNotes?: string;
+  trialEndsAt?: string;
   lastPaymentRef?: string;
   lastPaymentAmountZar: number;
   paidAt?: string;
@@ -1016,11 +1125,30 @@ export interface CustomModuleConfig {
   updatedAt: string;
 }
 
+export interface PageDropdownGroupOverride {
+  groupLabel?: string;
+  renamedItems?: Record<string, string>;
+  customItems?: string[];
+  hiddenItems?: string[];
+}
+
+export interface PageCustomItemConfig {
+  id: string;
+  label: string;
+  value: string;
+  kind: 'link' | 'note' | 'badge';
+}
+
+export type CustomNavLinkConfig = CustomNavLink & { placement?: 'sidebar' | 'header' | 'footer' };
+
 export type AccentThemeKey = 'cobalt' | 'teal' | 'amber' | 'crimson';
 
 export interface PlatformSettings {
   brandName: string;
   brandLogoUrl?: string;
+  dashboardLogoUrl?: string;
+  homePageLogoUrl?: string;
+  loginPageLogoUrl?: string;
   organizationTagline: string;
   accentColor: AccentThemeKey;
   defaultColorMode: 'light' | 'dark';
@@ -1031,8 +1159,15 @@ export interface PlatformSettings {
   quickSupportLinksEnabled: boolean;
   allowInAppRolePreview: boolean;
   customCourses: string[];
+  customAppCategories?: string[];
   customRegions?: string[];
   customRoles?: CustomRoleDefinition[];
+  sidebarNavOverrides?: Partial<Record<NavSection, SidebarNavOverride>>;
+  sectionPageOverrides?: Partial<Record<NavSection, SectionPageHeaderOverride>>;
+  pageDropdownOverrides?: Partial<Record<NavSection, Record<string, PageDropdownGroupOverride>>>;
+  pageCustomItems?: Partial<Record<NavSection, PageCustomItemConfig[]>>;
+  curriculumFrameworks?: CurriculumFrameworkConfig[];
+  activeFrameworkKey?: EducationFrameworkKey;
   security: SecuritySettings;
   twoFactor: TwoFactorPolicy;
   pricing: SystemPricingConfig;
@@ -1062,6 +1197,9 @@ export interface AppStateData {
   behaviourCategories: BehaviourCategory[];
   transportRoutes: TransportRoute[];
   timetableSlots: TimetableSlot[];
+  smartTimetables?: SmartTimetableConfig[];
+  digitalBooks?: DigitalBookItem[];
+  bookAccessRecords?: BookAccessRecord[];
   submissions: SubmissionRecord[];
   formSubmissions: FormSubmissionRecord[];
   customModuleEntries?: Record<string, CustomModuleEntry[]>;

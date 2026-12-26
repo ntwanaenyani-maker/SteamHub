@@ -202,7 +202,11 @@ export const AlumniMentorshipView: React.FC<AlumniMentorshipViewProps> = ({ acti
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
-                  onClick={() => alert(`Opening bursary application portal for "${b.title}"`)}
+                  onClick={() =>
+                    setBookedNotice(
+                      `Bursary application started for "${b.title}" (${b.funder}). Track updates in your messages.`
+                    )
+                  }
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-4 py-2 text-xs font-semibold cursor-pointer shadow-xs"
                 >
                   <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
@@ -231,7 +235,11 @@ export const AlumniMentorshipView: React.FC<AlumniMentorshipViewProps> = ({ acti
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
-                  onClick={() => alert(`Submitting portfolio CV for "${intn.role}" at ${intn.company}`)}
+                  onClick={() =>
+                    setBookedNotice(
+                      `Portfolio & CV submitted for "${intn.role}" at ${intn.company}.`
+                    )
+                  }
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-4 py-2 text-xs font-semibold cursor-pointer shadow-xs"
                 >
                   <Briefcase className="w-3.5 h-3.5" aria-hidden="true" />

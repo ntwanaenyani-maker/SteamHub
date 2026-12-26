@@ -182,6 +182,9 @@ export function createDefaultSiteConfig(): PlatformSettings {
   return {
     brandName: 'SteamHub',
     brandLogoUrl: DEFAULT_BRAND_LOGO,
+    dashboardLogoUrl: DEFAULT_BRAND_LOGO,
+    homePageLogoUrl: DEFAULT_BRAND_LOGO,
+    loginPageLogoUrl: DEFAULT_BRAND_LOGO,
     organizationTagline: 'STEAM4Kids · South Africa',
     accentColor: 'cobalt',
     defaultColorMode: 'light',
@@ -366,13 +369,13 @@ export function createDefaultSiteConfig(): PlatformSettings {
         },
         {
           id: 'infra-sso-bridge',
-          name: 'Google Workspace & Firebase Identity Bridge',
-          description: 'Federates verified domain sign-ins with server-side JWT checks and optional 2FA enforcement.',
+          name: 'Google Workspace & Supabase Identity Bridge',
+          description: 'Federates verified domain sign-ins with server-side JWT/JWKS checks and optional 2FA enforcement.',
           kind: 'sso_bridge',
           enabled: true,
           builtin: true,
           regionScope: 'Global Identity',
-          configNotes: 'Firebase ID token + TiDB session cookie bridge',
+          configNotes: 'Supabase Auth JWT + server session cookie bridge',
         },
       ],
     },
@@ -438,6 +441,7 @@ export function createDefaultSiteConfig(): PlatformSettings {
       },
     ],
     homePage: {
+      logoUrl: DEFAULT_BRAND_LOGO,
       theme: 'editorial',
       eyebrow: 'My Innovator Hub',
       headline: 'One workspace for learning, robotics, and school leadership.',
@@ -626,9 +630,10 @@ export function createDefaultSiteConfig(): PlatformSettings {
       updatedAt: now,
     },
     loginPage: {
+      logoUrl: DEFAULT_BRAND_LOGO,
       eyebrow: 'My Innovator Hub',
       title: 'Sign in to SteamHub',
-      subtitle: 'Sign in securely with Firebase Authentication using your Google account.',
+      subtitle: 'Sign in securely with Supabase Authentication using your Google account.',
       showcaseHeadline: 'One workspace for learning, robotics, and school leadership.',
       showcaseBody:
         'Protected STEAM video courses, interactive coding and circuit studios, and role-scoped analytics across all four regional hubs.',

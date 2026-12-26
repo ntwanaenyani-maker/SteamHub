@@ -46,7 +46,7 @@ const VISUAL_DOC_PLATES: VisualDocPlate[] = [
     visualCallouts: [
       'Central Cobalt Core: Express API + RBAC Policy Gate + Addon Switcher',
       'Four Campus Nodes: Isolated Multi-Branch Switching & HQ Consolidation',
-      'Data Cylinder: TiDB PostgreSQL, Firebase Auth & Local Tenant Store',
+      'Data Cylinder: Supabase Postgres (RLS + Auth) & Local Tenant Store',
       'Clients: Desktop Admin Console, Teacher Portal & PWA Mobile App',
     ],
     coveredModules: ['My School Portal', 'Multi-Branch Switcher', 'Mobile Companion', 'Pricing & Checkout'],
@@ -551,7 +551,7 @@ multi-school tenant registration, RBAC profile policies, and security controls.
 ------------------------
 - Frontend: React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons, Recharts
 - Backend: Node.js + Express (server.ts), tsx runtime
-- Persistence: TiDB Cloud / PostgreSQL (pg), Firebase Auth + Firestore rules,
+- Persistence: Supabase PostgreSQL (Auth + RLS + PostgREST), TiDB Cloud optional,
   file-backed site/school configuration stores, and tenant workspace storage
 - AI & PWA: @google/genai (Gemini server-side assistant & AI lesson/site builder),
   vite-plugin-pwa offline reading cache & web push alerts

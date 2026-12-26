@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,7 +46,12 @@ import {
   resolveEffectiveAssistantRole,
 } from './server/assistantPolicy.ts';
 import { askRoleScopedAssistant, type AssistantChatTurn } from './server/geminiAssistant.ts';
-import { verifyFirebaseIdToken } from './server/firebaseVerify.ts';
+import {
+  loadSiteConfigFromSupabaseServer,
+  resolveSupabaseServerConfig,
+  saveSiteConfigToSupabaseServer,
+  verifySupabaseAccessToken,
+} from './server/supabaseVerify.ts';
 import { loadServerSiteConfig, saveServerSiteConfig } from './server/siteStore.ts';
 import {
   isValidHomeImageSlot,
@@ -96,6 +102,7 @@ import {
   updateSchoolWebsite,
   upgradeSchoolSubscription,
 } from './server/schoolsStore.ts';
+import { PasswordResetStore } from './server/passwordResetStore.ts';
 import type {
   AiBuilderProviderId,
   ApiIntegrationKind,
@@ -134,6 +141,7 @@ const VALID_ROLES = new Set<RoleKey>([
   'learner',
   'parent',
   'billing_officer',
+  'driver',
 ]);
 
 const VALID_REGIONS = new Set<Region>([
@@ -143,11 +151,76 @@ const VALID_REGIONS = new Set<Region>([
   'KwaZulu-Natal',
 ]);
 
-// Server-side user registry (synced with TiDB Cloud Data Service when endpoint env vars are configured)
+const USERS_STORE_PATH = path.resolve(process.cwd(), 'server', 'users.json');
+
+// Server-side user registry (persisted to server/users.json and synced with TiDB/Supabase when configured)
 const users = new Map<string, ServerUserRecord>();
 const revokedSessionIds = new Set<string>();
 const twoFactorUsers = new Map<string, TwoFactorUserState>();
 const emailOtpStore = new EmailOtpStore();
+const passwordResetStore = new PasswordResetStore();
+
+function isValidEmail(raw: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(raw) && raw.length <= 160;
+}
+
+function resolveAllowedRegion(raw: unknown, fallback: Region = 'Gauteng North'): Region {
+  const candidate = String(raw || '').trim();
+  if (!candidate || candidate.length > 64) return fallback;
+  if (VALID_REGIONS.has(candidate as Region)) return candidate as Region;
+  const customRegions = loadServerSiteConfig().customRegions || [];
+  if (customRegions.some((r) => r.trim().toLowerCase() === candidate.toLowerCase())) {
+    return candidate as Region;
+  }
+  return fallback;
+}
+
+function savePersistedUsers() {
+  try {
+    const serialized = JSON.stringify([...users.values()], null, 2);
+    fs.writeFileSync(USERS_STORE_PATH, serialized, 'utf8');
+  } catch {
+    // Non-fatal in read-only environments
+  }
+}
+
+function loadPersistedUsers(): number {
+  try {
+    if (!fs.existsSync(USERS_STORE_PATH)) return 0;
+    const raw = JSON.parse(fs.readFileSync(USERS_STORE_PATH, 'utf8'));
+    if (!Array.isArray(raw)) return 0;
+    let loaded = 0;
+    for (const item of raw) {
+      if (
+        item &&
+        typeof item.uid === 'string' &&
+        typeof item.username === 'string' &&
+        typeof item.email === 'string' &&
+        typeof item.passwordHash === 'string' &&
+        VALID_ROLES.has(item.role as RoleKey)
+      ) {
+        const key = item.username.toLowerCase();
+        users.set(key, {
+          uid: item.uid,
+          username: key,
+          displayName: String(item.displayName || key).slice(0, 120),
+          ...(typeof item.nickname === 'string' ? { nickname: item.nickname.slice(0, 60) } : {}),
+          email: item.email.toLowerCase(),
+          passwordHash: item.passwordHash,
+          role: item.role as RoleKey,
+          region: String(item.region || 'Gauteng North') as Region,
+          ...(typeof item.schoolId === 'string' ? { schoolId: item.schoolId } : {}),
+          status: item.status === 'disabled' ? 'disabled' : 'active',
+          createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+        });
+        loaded += 1;
+      }
+    }
+    return loaded;
+  } catch {
+    return 0;
+  }
+}
 
 function seedServerUsers() {
   const defaults: Array<Omit<ServerUserRecord, 'passwordHash' | 'createdAt'> & { pass: string }> = [
@@ -223,8 +296,19 @@ function seedServerUsers() {
       region: 'KwaZulu-Natal',
       status: 'active',
     },
+    {
+      uid: 'u-driver-1',
+      username: 'driver.sipho',
+      displayName: 'Sipho Khumalo',
+      email: 'sipho.driver@steam4kids.example',
+      pass: 'Driver2026!',
+      role: 'driver',
+      region: 'Gauteng North',
+      status: 'active',
+    },
   ];
   for (const item of defaults) {
+    if (users.has(item.username)) continue;
     users.set(item.username, {
       uid: item.uid,
       username: item.username,
@@ -240,6 +324,7 @@ function seedServerUsers() {
   }
 }
 
+loadPersistedUsers();
 seedServerUsers();
 
 function findUserByIdentifier(identifier: string): ServerUserRecord | undefined {
@@ -371,22 +456,22 @@ async function resolveRequestActor(req: Request): Promise<SignedSessionPayload |
     return hmacPayload;
   }
 
-  // 2. Check verified Firebase ID token sent as Bearer header (e.g. Google Sign-In bootstrap admin)
+  // 2. Check verified Supabase access token sent as Bearer header (ES256 JWKS / HS256 / Auth API)
   if (bearer && bearer.split('.').length === 3) {
-    const fbUser = await verifyFirebaseIdToken(bearer, (email) => findUserByIdentifier(email)?.role);
-    if (!fbUser || revokedSessionIds.has(fbUser.uid)) {
+    const sbUser = await verifySupabaseAccessToken(bearer, (email) => findUserByIdentifier(email)?.role);
+    if (!sbUser || revokedSessionIds.has(sbUser.uid)) {
       return null;
     }
-    const existing = findUserByIdentifier(fbUser.email);
+    const existing = findUserByIdentifier(sbUser.email);
     if (existing && existing.status === 'disabled') {
       return null;
     }
     return {
-      uid: fbUser.uid,
-      username: existing?.username || fbUser.email || fbUser.uid,
-      displayName: existing?.displayName || fbUser.displayName,
-      email: fbUser.email,
-      role: fbUser.role,
+      uid: sbUser.uid,
+      username: existing?.username || sbUser.email || sbUser.uid,
+      displayName: existing?.displayName || sbUser.displayName,
+      email: sbUser.email,
+      role: sbUser.role,
       region: existing?.region || 'Gauteng North',
       exp: Date.now() + 3600_000,
     };
@@ -780,21 +865,24 @@ async function startServer() {
   // Register a new learner account (public sign-up strictly enforces lowest-privilege learner role)
   app.post('/api/auth/register', rateLimitAuth, async (req, res) => {
     const displayName = String(req.body?.displayName || '').trim();
-    const username = String(req.body?.username || '').trim().toLowerCase();
+    const username = String(req.body?.username || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '.');
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
-    const regionRaw = String(req.body?.region || 'Gauteng North') as Region;
+    const resolvedRegion = resolveAllowedRegion(req.body?.region, 'Gauteng North');
 
     if (
       displayName.length < 2 ||
       displayName.length > 120 ||
       !/^[a-z0-9._-]{3,60}$/.test(username) ||
-      !email.includes('@') ||
+      !isValidEmail(email) ||
       password.length < 8 ||
       password.length > 200
     ) {
       return res.status(400).json({
-        error: 'Provide a valid name, username (letters/numbers/._-), email, and password (8+ characters).',
+        error: 'Provide a valid full name, username (3+ letters/numbers/._-), valid email, and password (8+ characters).',
       });
     }
 
@@ -803,13 +891,13 @@ async function startServer() {
     }
 
     const newUser: ServerUserRecord = {
-      uid: `u-${Date.now().toString(36)}`,
+      uid: `u-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
       username,
       displayName,
       email,
       passwordHash: hashPassword(password),
       role: 'learner',
-      region: VALID_REGIONS.has(regionRaw) ? regionRaw : 'Gauteng North',
+      region: resolvedRegion,
       status: 'active',
       createdAt: new Date().toISOString(),
     };
@@ -823,6 +911,7 @@ async function startServer() {
         }
         await pgInsertUser(newUser);
         users.set(newUser.username, newUser);
+        savePersistedUsers();
         const token = signSessionToken({
           uid: newUser.uid,
           username: newUser.username,
@@ -842,6 +931,7 @@ async function startServer() {
     }
 
     users.set(newUser.username, newUser);
+    savePersistedUsers();
 
     const cfg = getTiDbConfig();
     if (cfg.configured) {
@@ -927,7 +1017,7 @@ async function startServer() {
     const actor = req.sessionUser!;
     const rawNickname = typeof req.body?.nickname === 'string' ? req.body.nickname.trim().slice(0, 60) : undefined;
     const rawRegion = String(req.body?.region || actor.region) as Region;
-    const nextRegion = VALID_REGIONS.has(rawRegion) ? rawRegion : actor.region;
+    const nextRegion = resolveAllowedRegion(req.body?.region, actor.region);
     // Full name (displayName) is strictly immutable for non-admin self-updates
     if (isTiDbPgReady()) {
       try {
@@ -940,6 +1030,7 @@ async function startServer() {
           if (localRec) {
             localRec.nickname = updatedPg.nickname;
             localRec.region = updatedPg.region;
+            savePersistedUsers();
           }
           return res.json({ user: publicUser(updatedPg) });
         }
@@ -953,6 +1044,7 @@ async function startServer() {
         localRec.nickname = rawNickname || undefined;
       }
       localRec.region = nextRegion;
+      savePersistedUsers();
       return res.json({ user: publicUser(localRec) });
     }
     return res.json({
@@ -1006,15 +1098,134 @@ async function startServer() {
     const localRec = findUserByIdentifier(actor.username) || [...users.values()].find((u) => u.uid === actor.uid);
     if (!localRec) {
       return res.status(400).json({
-        error: 'Google Workspace / Firebase accounts manage their password via Google Security Settings.',
+        error: 'Google / Supabase SSO accounts manage their password via their identity provider.',
       });
     }
     if (!verifyPassword(currentPassword, localRec.passwordHash)) {
       return res.status(401).json({ error: 'Current password is incorrect.' });
     }
     localRec.passwordHash = hashPassword(newPassword);
+    savePersistedUsers();
     res.setHeader('Cache-Control', 'no-store');
     return res.json({ ok: true, message: 'Password updated cleanly.' });
+  });
+
+  // Forgot Password / Reset Password (uniform responses prevent account enumeration)
+  app.post('/api/auth/forgot-password', rateLimitAuth, async (req, res) => {
+    const identifier = String(req.body?.email || req.body?.identifier || '').trim().toLowerCase();
+    if (!identifier || identifier.length > 160) {
+      return res.status(400).json({ error: 'Enter the email address or username for your account.' });
+    }
+
+    let target: { uid: string; email: string } | null = null;
+    if (isTiDbPgReady()) {
+      try {
+        const pgUser = await pgFindUserByIdentifier(identifier);
+        if (pgUser && pgUser.status === 'active') {
+          target = { uid: pgUser.uid, email: pgUser.email };
+        }
+      } catch {
+        // Fall through to local registry
+      }
+    }
+    if (!target) {
+      const localRec = findUserByIdentifier(identifier);
+      if (localRec && localRec.status === 'active') {
+        target = { uid: localRec.uid, email: localRec.email };
+      }
+    }
+
+    const uniformMessage =
+      'If an active account matches that email or username, a password reset code has been prepared.';
+
+    if (!target) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({ ok: true, message: uniformMessage, deliveryMode: 'none' });
+    }
+
+    const { token, expiresInSeconds } = passwordResetStore.issue(target.uid, target.email);
+    const webhookUrl = (process.env.SMTP_WEBHOOK_URL || '').trim();
+    if (webhookUrl && isSafeHttpsUrl(webhookUrl)) {
+      try {
+        await fetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            to: target.email,
+            subject: 'SteamHub Password Reset Request',
+            resetToken: token,
+            expiresInSeconds,
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        return res.json({
+          ok: true,
+          message: uniformMessage,
+          maskedEmail: maskEmailAddress(target.email),
+          expiresInSeconds,
+          deliveryMode: 'email',
+        });
+      } catch {
+        return res.status(502).json({ error: 'Password reset email gateway is currently unreachable.' });
+      }
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      ok: true,
+      message: uniformMessage,
+      maskedEmail: maskEmailAddress(target.email),
+      expiresInSeconds,
+      deliveryMode: 'sandbox',
+      ...(!isProd ? { sandboxResetToken: token } : {}),
+    });
+  });
+
+  app.post('/api/auth/reset-password', rateLimitAuth, async (req, res) => {
+    const token = String(req.body?.token || '').trim();
+    const newPassword = String(req.body?.newPassword || '');
+
+    if (!token) {
+      return res.status(400).json({ error: 'Enter the password reset code from your email.' });
+    }
+    if (newPassword.length < 8 || newPassword.length > 200) {
+      return res.status(400).json({ error: 'New password must be between 8 and 200 characters.' });
+    }
+
+    const consumed = passwordResetStore.consume(token);
+    if (!consumed.ok) {
+      return res.status(400).json({ error: consumed.error });
+    }
+
+    const nextHash = hashPassword(newPassword);
+    let updatedAny = false;
+
+    if (isTiDbPgReady()) {
+      try {
+        await pgUpdateUserPassword(consumed.uid, nextHash);
+        updatedAny = true;
+      } catch {
+        // Fall through to local store
+      }
+    }
+
+    for (const rec of users.values()) {
+      if (rec.uid === consumed.uid || rec.email.toLowerCase() === consumed.email) {
+        rec.passwordHash = nextHash;
+        updatedAny = true;
+        break;
+      }
+    }
+
+    if (!updatedAny) {
+      return res.status(404).json({ error: 'Account could not be found for this reset token.' });
+    }
+
+    revokedSessionIds.delete(consumed.uid);
+    savePersistedUsers();
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true, message: 'Your password has been reset. You can now sign in.' });
   });
 
   app.post('/api/auth/logout', (_req, res) => {
@@ -1047,26 +1258,26 @@ async function startServer() {
     const email = String(req.body?.email || `${username}@steam4kids.example`).trim().toLowerCase();
     const password = String(req.body?.password || 'SteamTemp2026!');
     const role = String(req.body?.role || 'learner') as RoleKey;
-    const region = String(req.body?.region || 'Gauteng North') as Region;
+    const region = resolveAllowedRegion(req.body?.region, 'Gauteng North');
 
-    if (!displayName || !/^[a-z0-9._-]{3,60}$/.test(username) || !VALID_ROLES.has(role)) {
+    if (!displayName || !/^[a-z0-9._-]{3,60}$/.test(username) || !isValidEmail(email) || !VALID_ROLES.has(role)) {
       return res.status(400).json({ error: 'Invalid user details.' });
     }
     if ((role === 'admin' || role === 'super_admin') && req.sessionUser!.role !== 'super_admin') {
       return res.status(403).json({ error: 'Only a Super Administrator can create administrator accounts.' });
     }
-    if (findUserByIdentifier(username)) {
-      return res.status(409).json({ error: 'Username already exists.' });
+    if (findUserByIdentifier(username) || findUserByIdentifier(email)) {
+      return res.status(409).json({ error: 'Username or email already exists.' });
     }
 
     const newUser: ServerUserRecord = {
-      uid: `u-${Date.now().toString(36)}`,
+      uid: `u-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
       username,
       displayName,
       email,
       passwordHash: hashPassword(password),
       role,
-      region: VALID_REGIONS.has(region) ? region : 'Gauteng North',
+      region,
       status: 'active',
       createdAt: new Date().toISOString(),
     };
@@ -1084,6 +1295,7 @@ async function startServer() {
       }
     }
     users.set(newUser.username, newUser);
+    savePersistedUsers();
 
     return res.status(201).json({ user: publicUser(newUser) });
   });
@@ -1103,7 +1315,10 @@ async function startServer() {
         if (status === 'disabled') revokedSessionIds.add(updated.uid);
         else revokedSessionIds.delete(updated.uid);
         const localRec = users.get(updated.username);
-        if (localRec) localRec.status = status;
+        if (localRec) {
+          localRec.status = status;
+          savePersistedUsers();
+        }
         return res.json({ user: publicUser(updated) });
       } catch {
         return res.status(500).json({ error: 'Failed to update user status in TiDB Cloud.' });
@@ -1114,6 +1329,7 @@ async function startServer() {
         rec.status = status;
         if (status === 'disabled') revokedSessionIds.add(rec.uid);
         else revokedSessionIds.delete(rec.uid);
+        savePersistedUsers();
         return res.json({ user: publicUser(rec) });
       }
     }
@@ -1184,13 +1400,26 @@ async function startServer() {
     return res.redirect(302, targetUrl);
   });
 
-  // Editable Home Page, Security Guards, Addons & Platform Settings API
-  app.get('/api/site-config', (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    return res.json({ config: loadServerSiteConfig() });
+  app.get('/api/supabase/status', (_req, res) => {
+    const cfg = resolveSupabaseServerConfig();
+    return res.json({
+      configured: cfg.configured,
+      hasSecretKey: cfg.hasSecretKey,
+      provider: 'supabase',
+    });
   });
 
-  app.put('/api/site-config', verifySameOriginRequest, requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  // Editable Home Page, Security Guards, Addons & Platform Settings API
+  app.get('/api/site-config', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const remote = await loadSiteConfigFromSupabaseServer();
+    if (remote) {
+      return res.json({ config: saveServerSiteConfig(remote), source: 'supabase' });
+    }
+    return res.json({ config: loadServerSiteConfig(), source: 'local' });
+  });
+
+  app.put('/api/site-config', verifySameOriginRequest, requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     if (!req.body || typeof req.body !== 'object') {
       return res.status(400).json({ error: 'Invalid settings payload.' });
     }
@@ -1204,10 +1433,16 @@ async function startServer() {
       payload.infrastructure = existing.infrastructure;
       payload.customModules = existing.customModules;
       payload.brandLogoUrl = existing.brandLogoUrl;
+      payload.dashboardLogoUrl = existing.dashboardLogoUrl;
+      payload.homePageLogoUrl = existing.homePageLogoUrl;
+      payload.loginPageLogoUrl = existing.loginPageLogoUrl;
       payload.customRoles = existing.customRoles;
+      payload.sidebarNavOverrides = existing.sidebarNavOverrides;
+      payload.sectionPageOverrides = existing.sectionPageOverrides;
       if (payload.homePage && typeof payload.homePage === 'object') {
         payload.homePage = {
           ...(payload.homePage as Record<string, unknown>),
+          logoUrl: existing.homePage.logoUrl,
           heroImageUrl: existing.homePage.heroImageUrl,
           editorialThemeImageUrl: existing.homePage.editorialThemeImageUrl,
           midnightThemeImageUrl: existing.homePage.midnightThemeImageUrl,
@@ -1216,6 +1451,7 @@ async function startServer() {
       if (payload.loginPage && typeof payload.loginPage === 'object') {
         payload.loginPage = {
           ...(payload.loginPage as Record<string, unknown>),
+          logoUrl: existing.loginPage.logoUrl,
           showcaseImageUrl: existing.loginPage.showcaseImageUrl,
         };
       }
@@ -1240,7 +1476,8 @@ async function startServer() {
     }
 
     const updated = saveServerSiteConfig(payload);
-    return res.json({ config: updated });
+    const syncedToSupabase = await saveSiteConfigToSupabaseServer(updated);
+    return res.json({ config: updated, syncedToSupabase });
   });
 
   app.post(
@@ -1270,6 +1507,12 @@ async function startServer() {
       const previousUrl =
         slot === 'brand_logo'
           ? existing.brandLogoUrl
+          : slot === 'dashboard_logo'
+          ? (existing.dashboardLogoUrl || existing.brandLogoUrl)
+          : slot === 'home_logo'
+          ? (existing.homePageLogoUrl || existing.homePage.logoUrl || existing.brandLogoUrl)
+          : slot === 'login_logo'
+          ? (existing.loginPageLogoUrl || existing.loginPage.logoUrl || existing.brandLogoUrl)
           : slot === 'editorial'
           ? existing.homePage.editorialThemeImageUrl
           : slot === 'midnight'
@@ -1294,9 +1537,20 @@ async function startServer() {
         const nextHome = { ...existing.homePage };
         const nextLogin = { ...existing.loginPage };
         let nextBrandLogo = existing.brandLogoUrl;
+        let nextDashboardLogo = existing.dashboardLogoUrl;
+        let nextHomePageLogo = existing.homePageLogoUrl;
+        let nextLoginPageLogo = existing.loginPageLogoUrl;
 
         if (slot === 'brand_logo') {
           nextBrandLogo = saved.imageUrl;
+        } else if (slot === 'dashboard_logo') {
+          nextDashboardLogo = saved.imageUrl;
+        } else if (slot === 'home_logo') {
+          nextHomePageLogo = saved.imageUrl;
+          nextHome.logoUrl = saved.imageUrl;
+        } else if (slot === 'login_logo') {
+          nextLoginPageLogo = saved.imageUrl;
+          nextLogin.logoUrl = saved.imageUrl;
         } else if (slot === 'hero') {
           nextHome.heroImageUrl = saved.imageUrl;
         } else if (slot === 'editorial') {
@@ -1321,6 +1575,9 @@ async function startServer() {
         const updated = saveServerSiteConfig({
           ...existing,
           brandLogoUrl: nextBrandLogo,
+          dashboardLogoUrl: nextDashboardLogo,
+          homePageLogoUrl: nextHomePageLogo,
+          loginPageLogoUrl: nextLoginPageLogo,
           homePage: nextHome,
           loginPage: nextLogin,
         });
@@ -1397,17 +1654,28 @@ async function startServer() {
         ? (req.body.customHomePage as Record<string, unknown>)
         : undefined;
 
+    const paymentMethodRaw = String(req.body?.paymentMethod || 'online');
+    const paymentMethod = (
+      ['online', 'trial', 'offline_eft', 'offline_cash'].includes(paymentMethodRaw)
+        ? paymentMethodRaw
+        : 'online'
+    ) as 'online' | 'trial' | 'offline_eft' | 'offline_cash';
+    const offlineReference =
+      typeof req.body?.offlineReference === 'string' ? req.body.offlineReference : undefined;
+    const paymentNotes =
+      typeof req.body?.paymentNotes === 'string' ? req.body.paymentNotes : undefined;
+
     if (
       ownerName.length < 2 ||
       ownerName.length > 80 ||
       !/^[a-z0-9._-]{3,60}$/.test(username) ||
-      !ownerEmail.includes('@') ||
+      !isValidEmail(ownerEmail) ||
       password.length < 8 ||
       password.length > 200
     ) {
       return res.status(400).json({
         error:
-          'Provide a valid admin name, username (letters/numbers/._-), email, and password (8+ characters).',
+          'Provide a valid admin name, username (3+ letters/numbers/._-), valid email, and password (8+ characters).',
       });
     }
 
@@ -1417,7 +1685,7 @@ async function startServer() {
       });
     }
 
-    const ownerUid = `u-${Date.now().toString(36)}`;
+    const ownerUid = `u-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const registered = registerSchoolRecord({
       name: schoolName,
       schoolType,
@@ -1425,6 +1693,7 @@ async function startServer() {
       ownerName,
       ownerEmail,
       region,
+      allowedCustomRegions: siteCfg.customRegions || [],
       city,
       phone,
       billingCycle,
@@ -1433,6 +1702,9 @@ async function startServer() {
       websiteMode,
       externalWebsiteUrl,
       customHomePage,
+      paymentMethod,
+      offlineReference,
+      paymentNotes,
       pricing: siteCfg.pricing,
       addons: siteCfg.addons,
     });
@@ -1448,12 +1720,13 @@ async function startServer() {
       email: ownerEmail,
       passwordHash: hashPassword(password),
       role: 'admin',
-      region: VALID_REGIONS.has(region) ? region : 'Gauteng North',
+      region: registered.school.region as Region,
       schoolId: registered.school.id,
       status: 'active',
       createdAt: new Date().toISOString(),
     };
     users.set(newAdmin.username, newAdmin);
+    savePersistedUsers();
 
     if (isTiDbPgReady()) {
       await pgInsertUser(newAdmin).catch(() => undefined);

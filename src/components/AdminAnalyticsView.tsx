@@ -31,9 +31,8 @@ import {
   toCsvString,
   type TimeframeKey,
 } from '../utils/analytics';
-import { ROLE_SHORT_LABELS } from '../utils/rbac';
+import { ROLE_SHORT_LABELS, getAllAvailableRegions } from '../utils/rbac';
 import { downloadCsvFile, formatRelativeTime } from '../utils/storage';
-import { REGIONS } from '../data/seedData';
 
 interface AdminAnalyticsViewProps {
   data: AppStateData;
@@ -56,6 +55,10 @@ export const AdminAnalyticsView: React.FC<AdminAnalyticsViewProps> = ({
   onRestoreSession,
 }) => {
   const isDark = theme === 'dark';
+  const availableRegions = useMemo(
+    () => getAllAvailableRegions(data.siteConfig, data.branches),
+    [data.siteConfig, data.branches]
+  );
   const [range, setRange] = useState<TimeframeKey>('30d');
   const [regionFilter, setRegionFilter] = useState<RegionName>('All Regions');
   const [activityMetric, setActivityMetric] = useState<'overview' | 'roles'>('overview');
@@ -103,8 +106,8 @@ export const AdminAnalyticsView: React.FC<AdminAnalyticsViewProps> = ({
   const sessionsByRole = useMemo(() => buildSessionsByRole(scopedSessions), [scopedSessions]);
   const deviceBreakdown = useMemo(() => buildDeviceBreakdown(scopedSessions), [scopedSessions]);
   const regionalMetrics = useMemo(
-    () => buildRegionalMetrics(data.users, data.sessions, data.content),
-    [data.users, data.sessions, data.content]
+    () => buildRegionalMetrics(data.users, data.sessions, data.content, availableRegions),
+    [data.users, data.sessions, data.content, availableRegions]
   );
 
   const visibleSessions = useMemo(() => {
@@ -191,7 +194,7 @@ export const AdminAnalyticsView: React.FC<AdminAnalyticsViewProps> = ({
             className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131C31] px-3 py-2 text-xs font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40"
           >
             <option value="All Regions">All regions</option>
-            {REGIONS.map((r) => (
+            {availableRegions.map((r) => (
               <option key={r} value={r}>
                 {r}
               </option>

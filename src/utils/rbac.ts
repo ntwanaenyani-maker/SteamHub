@@ -421,16 +421,82 @@ export function getBranchRegions(branch: Pick<BranchRecord, 'region' | 'regions'
   return Array.from(new Set(list.map((r) => String(r).trim()).filter(Boolean)));
 }
 
+export const DEFAULT_REGION_LIST = [
+  'Gauteng North',
+  'Limpopo',
+  'Western Cape',
+  'KwaZulu-Natal',
+] as const;
+
+export const DEFAULT_COURSE_LIST = [
+  'Coding Foundations',
+  'Robotics 1',
+  'AI Explorers',
+  'Web Design',
+] as const;
+
 export function getAllAvailableRegions(
-  siteConfig?: Pick<PlatformSettings, 'customRegions'> | null,
+  siteConfig?: Pick<PlatformSettings, 'customRegions' | 'pageDropdownOverrides'> | null,
   branches?: Pick<BranchRecord, 'region' | 'regions'>[]
 ): string[] {
-  const base = ['Gauteng North', 'Limpopo', 'Western Cape', 'KwaZulu-Natal'];
-  const configured = siteConfig?.customRegions || [];
+  const configured = Array.isArray(siteConfig?.customRegions) && siteConfig.customRegions.length > 0
+    ? siteConfig.customRegions
+    : [...DEFAULT_REGION_LIST];
+  const hiddenLower = new Set<string>();
+  const extraFromOverrides: string[] = [];
+  const overridesBySection = siteConfig?.pageDropdownOverrides || {};
+  for (const secMap of Object.values(overridesBySection)) {
+    const regOv = secMap?.regions;
+    if (!regOv) continue;
+    for (const h of regOv.hiddenItems || []) hiddenLower.add(h.trim().toLowerCase());
+    for (const c of regOv.customItems || []) {
+      const trimmed = c.trim();
+      if (trimmed) extraFromOverrides.push(trimmed);
+    }
+  }
   const fromBranches = (branches || []).flatMap((b) => getBranchRegions(b));
-  return Array.from(
-    new Set([...base, ...configured, ...fromBranches].map((r) => String(r).trim()).filter((r) => r && r !== 'All Regions'))
-  );
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of [...configured, ...extraFromOverrides, ...fromBranches]) {
+    const r = String(raw || '').trim();
+    if (!r || r === 'All Regions') continue;
+    const key = r.toLowerCase();
+    if (seen.has(key) || hiddenLower.has(key)) continue;
+    seen.add(key);
+    result.push(r);
+  }
+  return result.length > 0 ? result : [...DEFAULT_REGION_LIST];
+}
+
+export function getAllAvailableCourses(
+  siteConfig?: Pick<PlatformSettings, 'customCourses' | 'pageDropdownOverrides'> | null
+): string[] {
+  const configured = Array.isArray(siteConfig?.customCourses) && siteConfig.customCourses.length > 0
+    ? siteConfig.customCourses
+    : [...DEFAULT_COURSE_LIST];
+  const hiddenLower = new Set<string>();
+  const extraFromOverrides: string[] = [];
+  const overridesBySection = siteConfig?.pageDropdownOverrides || {};
+  for (const secMap of Object.values(overridesBySection)) {
+    const cOv = secMap?.courses;
+    if (!cOv) continue;
+    for (const h of cOv.hiddenItems || []) hiddenLower.add(h.trim().toLowerCase());
+    for (const c of cOv.customItems || []) {
+      const trimmed = c.trim();
+      if (trimmed) extraFromOverrides.push(trimmed);
+    }
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of [...configured, ...extraFromOverrides]) {
+    const c = String(raw || '').trim();
+    if (!c) continue;
+    const key = c.toLowerCase();
+    if (seen.has(key) || hiddenLower.has(key)) continue;
+    seen.add(key);
+    result.push(c);
+  }
+  return result.length > 0 ? result : [...DEFAULT_COURSE_LIST];
 }
 
 export function isSectionEnabledByAddons(

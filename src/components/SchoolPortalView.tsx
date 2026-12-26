@@ -60,6 +60,7 @@ interface SchoolPortalViewProps {
     phone: string;
   }) => Promise<void> | void;
   onToggleSchoolSubscriptionStatus?: (schoolId: string) => void;
+  onApproveOfflineSchool?: (schoolId: string) => void;
 }
 
 export const SchoolPortalView: React.FC<SchoolPortalViewProps> = ({
@@ -75,6 +76,7 @@ export const SchoolPortalView: React.FC<SchoolPortalViewProps> = ({
   onUpdateWebsite,
   onCreateSchoolBranch,
   onToggleSchoolSubscriptionStatus,
+  onApproveOfflineSchool,
 }) => {
   const superAdminMode = isSuperAdmin(effectiveRole);
   const pricing = siteConfig.pricing;
@@ -381,8 +383,22 @@ export const SchoolPortalView: React.FC<SchoolPortalViewProps> = ({
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-800 dark:text-slate-200">
                         {sch.paidAddonIds.length}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                        {formatZar(sch.lastPaymentAmountZar)} · {sch.billingCycle}
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-xs">
+                        <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                          {sch.subscriptionStatus === 'trial'
+                            ? 'R0 · Free Trial'
+                            : `${formatZar(sch.lastPaymentAmountZar)} · ${sch.billingCycle}`}
+                        </div>
+                        {sch.subscriptionStatus === 'pending_payment' && (
+                          <div className="mt-0.5 text-[10px] font-sans font-semibold text-amber-700 dark:text-amber-300">
+                            Pending ({sch.paymentMethod === 'offline_cash' ? 'Cash' : 'EFT'}) · Ref {sch.lastPaymentRef || '—'}
+                          </div>
+                        )}
+                        {sch.subscriptionStatus === 'trial' && sch.trialEndsAt && (
+                          <div className="mt-0.5 text-[10px] font-sans text-emerald-700 dark:text-emerald-300">
+                            Ends {new Date(sch.trialEndsAt).toLocaleDateString()}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400">
                         {sch.websiteMode === 'external_link' && sch.externalWebsiteUrl ? (
@@ -406,7 +422,15 @@ export const SchoolPortalView: React.FC<SchoolPortalViewProps> = ({
                         >
                           {isSel ? 'Inspecting' : 'Inspect'}
                         </button>
-                        {onToggleSchoolSubscriptionStatus && (
+                        {sch.subscriptionStatus === 'pending_payment' && onApproveOfflineSchool ? (
+                          <button
+                            type="button"
+                            onClick={() => onApproveOfflineSchool(sch.id)}
+                            className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                          >
+                            Approve Payment
+                          </button>
+                        ) : onToggleSchoolSubscriptionStatus ? (
                           <button
                             type="button"
                             onClick={() => onToggleSchoolSubscriptionStatus(sch.id)}
@@ -414,7 +438,7 @@ export const SchoolPortalView: React.FC<SchoolPortalViewProps> = ({
                           >
                             {sch.subscriptionStatus === 'active' ? 'Suspend' : 'Activate'}
                           </button>
-                        )}
+                        ) : null}
                       </td>
                     </tr>
                   );

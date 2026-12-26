@@ -129,3 +129,31 @@ test('brand_logo upload slot validation and sanitizePlatformSettings customRoles
   assert.equal(role.allowedSections.includes('transport_tracker'), true);
 });
 
+test('independent dashboard, home page, and login page logo slots validate and sanitize safely', () => {
+  assert.equal(isValidHomeImageSlot('dashboard_logo'), true);
+  assert.equal(isValidHomeImageSlot('home_logo'), true);
+  assert.equal(isValidHomeImageSlot('login_logo'), true);
+
+  assert.equal(isSafeHomeImageFilename('dashboard_logo_170000_abcd1234.png'), true);
+  assert.equal(isSafeHomeImageFilename('home_logo_170000_abcd1234.webp'), true);
+  assert.equal(isSafeHomeImageFilename('login_logo_170000_abcd1234.jpg'), true);
+
+  const sanitized = sanitizePlatformSettings({
+    dashboardLogoUrl: '/api/media/home/dashboard_logo_170000_abcd1234.png',
+    homePageLogoUrl: 'https://example.com/home-logo.png',
+    loginPageLogoUrl: 'javascript:alert(1)',
+    homePage: {
+      logoUrl: '/api/media/home/home_logo_170000_abcd1234.webp',
+    } as any,
+    loginPage: {
+      logoUrl: '/api/media/home/login_logo_170000_abcd1234.jpg',
+    } as any,
+  });
+
+  assert.equal(sanitized.dashboardLogoUrl, '/api/media/home/dashboard_logo_170000_abcd1234.png');
+  assert.equal(sanitized.homePageLogoUrl, 'https://example.com/home-logo.png');
+  assert.equal(sanitized.loginPageLogoUrl, undefined);
+  assert.equal(sanitized.homePage.logoUrl, '/api/media/home/home_logo_170000_abcd1234.webp');
+  assert.equal(sanitized.loginPage.logoUrl, '/api/media/home/login_logo_170000_abcd1234.jpg');
+});
+

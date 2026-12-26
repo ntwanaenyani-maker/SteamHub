@@ -1,7 +1,7 @@
-import { auth } from './firebase';
+import { getSupabaseAccessToken } from './supabase';
 
 /**
- * Builds request headers including a fresh Firebase ID token (when signed in with Google)
+ * Builds request headers including a fresh Supabase access token (when signed in)
  * and a same-origin custom header for CSRF protection on API mutations.
  */
 export async function getAuthHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
@@ -10,15 +10,12 @@ export async function getAuthHeaders(extra?: Record<string, string>): Promise<Re
     ...extra,
   };
   try {
-    const user = auth.currentUser;
-    if (user) {
-      const token = await user.getIdToken();
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
+    const token = await getSupabaseAccessToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
     }
   } catch {
-    // Fall back to cookie session if Firebase ID token is unavailable
+    // Fall back to cookie session if Supabase access token is unavailable
   }
   return headers;
 }

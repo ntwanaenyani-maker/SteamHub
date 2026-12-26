@@ -20,9 +20,13 @@ import type {
   InfrastructureSettings,
   MultiBranchAdminAccessMode,
   NavSection,
+  PageCustomItemConfig,
+  PageDropdownGroupOverride,
   PlatformSettings,
   PricingTierConfig,
   RoleKey,
+  SectionPageHeaderOverride,
+  SidebarNavOverride,
 } from '../src/types/steamhub.ts';
 import { createDefaultSiteConfig } from '../src/data/defaultSiteConfig.ts';
 
@@ -79,6 +83,7 @@ const VALID_ROLES = new Set<RoleKey>([
   'learner',
   'parent',
   'billing_officer',
+  'driver',
 ]);
 
 const VALID_FIELD_TYPES = new Set<FormFieldType>([
@@ -222,6 +227,7 @@ const BASE_ROLES = new Set<Exclude<RoleKey, 'super_admin'>>([
   'learner',
   'parent',
   'billing_officer',
+  'driver',
 ]);
 
 function sanitizeCustomRoles(incoming: unknown): CustomRoleDefinition[] {
@@ -630,6 +636,140 @@ function sanitizeCustomModules(
   return out;
 }
 
+function sanitizeSidebarNavOverrides(
+  raw: unknown
+): Partial<Record<NavSection, SidebarNavOverride>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Partial<Record<NavSection, SidebarNavOverride>> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_SECTIONS.has(key as NavSection)) continue;
+    if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const entry = val as Record<string, unknown>;
+    const clean: SidebarNavOverride = {};
+    if (typeof entry.label === 'string') {
+      const label = entry.label.trim().slice(0, 40);
+      if (label) clean.label = label;
+    }
+    if (typeof entry.hidden === 'boolean') {
+      clean.hidden = key === 'settings' ? false : entry.hidden;
+    }
+    if (typeof entry.order === 'number' && Number.isFinite(entry.order)) {
+      clean.order = Math.max(0, Math.min(500, Math.round(entry.order)));
+    }
+    if (Object.keys(clean).length > 0) {
+      out[key as NavSection] = clean;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeSectionPageOverrides(
+  raw: unknown
+): Partial<Record<NavSection, SectionPageHeaderOverride>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Partial<Record<NavSection, SectionPageHeaderOverride>> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_SECTIONS.has(key as NavSection)) continue;
+    if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const entry = val as Record<string, unknown>;
+    const clean: SectionPageHeaderOverride = {};
+    if (typeof entry.title === 'string' && entry.title.trim()) {
+      clean.title = entry.title.trim().slice(0, 120);
+    }
+    if (typeof entry.subtitle === 'string' && entry.subtitle.trim()) {
+      clean.subtitle = entry.subtitle.trim().slice(0, 280);
+    }
+    if (typeof entry.eyebrow === 'string' && entry.eyebrow.trim()) {
+      clean.eyebrow = entry.eyebrow.trim().slice(0, 60);
+    }
+    if (Object.keys(clean).length > 0) {
+      out[key as NavSection] = clean;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizePageDropdownOverrides(
+  raw: unknown
+): Partial<Record<NavSection, Record<string, PageDropdownGroupOverride>>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Partial<Record<NavSection, Record<string, PageDropdownGroupOverride>>> = {};
+  for (const [sectionKey, groups] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_SECTIONS.has(sectionKey as NavSection)) continue;
+    if (!groups || typeof groups !== 'object' || Array.isArray(groups)) continue;
+    const cleanGroups: Record<string, PageDropdownGroupOverride> = {};
+    for (const [groupKey, gVal] of Object.entries(groups as Record<string, unknown>).slice(0, 40)) {
+      const safeGroupKey = groupKey.trim().slice(0, 64);
+      if (!safeGroupKey || !gVal || typeof gVal !== 'object' || Array.isArray(gVal)) continue;
+      const g = gVal as Record<string, unknown>;
+      const cleanGroup: PageDropdownGroupOverride = {};
+      if (typeof g.groupLabel === 'string' && g.groupLabel.trim()) {
+        cleanGroup.groupLabel = g.groupLabel.trim().slice(0, 80);
+      }
+      if (g.renamedItems && typeof g.renamedItems === 'object' && !Array.isArray(g.renamedItems)) {
+        const renamed: Record<string, string> = {};
+        const maxValLen = safeGroupKey === 'ui_labels' ? 240 : 100;
+        for (const [rk, rv] of Object.entries(g.renamedItems as Record<string, unknown>).slice(0, 100)) {
+          const safeRk = rk.trim().slice(0, 100);
+          const safeRv = typeof rv === 'string' ? rv.trim().slice(0, maxValLen) : '';
+          if (safeRk && safeRv) renamed[safeRk] = safeRv;
+        }
+        if (Object.keys(renamed).length > 0) cleanGroup.renamedItems = renamed;
+      }
+      if (Array.isArray(g.customItems)) {
+        const items = Array.from(
+          new Set(g.customItems.map((it) => String(it).trim().slice(0, 80)).filter(Boolean))
+        ).slice(0, 60);
+        if (items.length > 0) cleanGroup.customItems = items;
+      }
+      if (Array.isArray(g.hiddenItems)) {
+        const items = Array.from(
+          new Set(g.hiddenItems.map((it) => String(it).trim().slice(0, 100)).filter(Boolean))
+        ).slice(0, 60);
+        if (items.length > 0) cleanGroup.hiddenItems = items;
+      }
+      if (Object.keys(cleanGroup).length > 0) cleanGroups[safeGroupKey] = cleanGroup;
+    }
+    if (Object.keys(cleanGroups).length > 0) {
+      out[sectionKey as NavSection] = cleanGroups;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizePageCustomItems(
+  raw: unknown
+): Partial<Record<NavSection, PageCustomItemConfig[]>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Partial<Record<NavSection, PageCustomItemConfig[]>> = {};
+  for (const [sectionKey, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_SECTIONS.has(sectionKey as NavSection)) continue;
+    if (!Array.isArray(list)) continue;
+    const cleanList: PageCustomItemConfig[] = [];
+    for (const item of list.slice(0, 40)) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const label = String(rec.label || '').trim().slice(0, 80);
+      const kind: PageCustomItemConfig['kind'] =
+        rec.kind === 'link' || rec.kind === 'badge' ? rec.kind : 'note';
+      const rawValue = String(rec.value || '').trim().slice(0, 300);
+      if (!label) continue;
+      const value = kind === 'link' ? sanitizeActionTarget(rawValue) || '' : rawValue;
+      if (kind === 'link' && !value) continue;
+      cleanList.push({
+        id: String(rec.id || `item-${cleanList.length + 1}`).trim().slice(0, 64),
+        label,
+        value,
+        kind,
+      });
+    }
+    if (cleanList.length > 0) {
+      out[sectionKey as NavSection] = cleanList;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): PlatformSettings {
   const base = createDefaultSiteConfig();
   const sec = incoming.security || base.security;
@@ -642,6 +782,15 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
     brandLogoUrl: isSafeImageSrc(String(incoming.brandLogoUrl || ''))
       ? String(incoming.brandLogoUrl)
       : base.brandLogoUrl,
+    dashboardLogoUrl: isSafeImageSrc(String(incoming.dashboardLogoUrl || ''))
+      ? String(incoming.dashboardLogoUrl)
+      : undefined,
+    homePageLogoUrl: isSafeImageSrc(String(incoming.homePageLogoUrl || ''))
+      ? String(incoming.homePageLogoUrl)
+      : undefined,
+    loginPageLogoUrl: isSafeImageSrc(String(incoming.loginPageLogoUrl || ''))
+      ? String(incoming.loginPageLogoUrl)
+      : undefined,
     organizationTagline:
       String(incoming.organizationTagline || base.organizationTagline).trim().slice(0, 100) ||
       base.organizationTagline,
@@ -672,6 +821,15 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
           .filter(Boolean)
           .slice(0, 24)
       : base.customCourses,
+    customAppCategories: Array.isArray(incoming.customAppCategories)
+      ? Array.from(
+          new Set(
+            incoming.customAppCategories
+              .map((c) => String(c).trim().slice(0, 48))
+              .filter(Boolean)
+          )
+        ).slice(0, 40)
+      : base.customAppCategories,
     customRegions: Array.isArray(incoming.customRegions)
       ? (() => {
           const clean = Array.from(
@@ -685,6 +843,10 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
         })()
       : base.customRegions,
     customRoles: sanitizeCustomRoles(incoming.customRoles),
+    sidebarNavOverrides: sanitizeSidebarNavOverrides(incoming.sidebarNavOverrides),
+    sectionPageOverrides: sanitizeSectionPageOverrides(incoming.sectionPageOverrides),
+    pageDropdownOverrides: sanitizePageDropdownOverrides(incoming.pageDropdownOverrides),
+    pageCustomItems: sanitizePageCustomItems(incoming.pageCustomItems),
     security: {
       screenshotProtection:
         typeof sec.screenshotProtection === 'boolean'
@@ -813,6 +975,9 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
     infrastructure: sanitizeInfrastructure(incoming.infrastructure, base.infrastructure!),
     customModules: sanitizeCustomModules(incoming.customModules, base.customModules || []),
     homePage: {
+      logoUrl: isSafeImageSrc(String(hp.logoUrl || ''))
+        ? String(hp.logoUrl)
+        : undefined,
       theme:
         hp.theme === 'midnight'
           ? 'midnight'
@@ -980,6 +1145,9 @@ export function sanitizePlatformSettings(incoming: Partial<PlatformSettings>): P
       updatedAt: new Date().toISOString(),
     },
     loginPage: {
+      logoUrl: isSafeImageSrc(String(lp.logoUrl || ''))
+        ? String(lp.logoUrl)
+        : undefined,
       eyebrow: String(lp.eyebrow ?? base.loginPage.eyebrow).trim().slice(0, 60),
       title: String(lp.title || base.loginPage.title).trim().slice(0, 100),
       subtitle: String(lp.subtitle || base.loginPage.subtitle).trim().slice(0, 240),

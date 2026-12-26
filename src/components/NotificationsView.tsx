@@ -10,6 +10,7 @@ interface NotificationsViewProps {
   notifications: NotificationItem[];
   activeUser: UserRecord;
   effectiveRole: RoleKey;
+  availableRegions?: string[];
   pushPermission: PushPermissionState;
   onEnablePush: () => Promise<PushPermissionState>;
   onTestPush: () => void;
@@ -28,6 +29,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   notifications,
   activeUser,
   effectiveRole,
+  availableRegions,
   pushPermission,
   onEnablePush,
   onTestPush,
@@ -35,6 +37,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   onMarkRead,
   onSendBroadcast,
 }) => {
+  const regionOptions = availableRegions && availableRegions.length > 0 ? availableRegions : [...REGIONS];
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [targetRole, setTargetRole] = useState<'all' | RoleKey>('all');
@@ -185,7 +188,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                     className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
                   >
                     <option value="All Regions">All Regions</option>
-                    {REGIONS.map((r) => (
+                    {regionOptions.map((r) => (
                       <option key={r} value={r}>{r}</option>
                     ))}
                   </select>

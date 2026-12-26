@@ -22,12 +22,14 @@ import type {
 } from '../types/steamhub';
 import {
   canAllocateCoursesOrModules,
+  getAllAvailableCourses,
+  getAllAvailableRegions,
   isAddonEnabled,
   isAdminRole,
   isCourseAssignedToTeacher,
   isLearnerLinkedToActor,
 } from '../utils/rbac';
-import { COURSES, REGIONS } from '../data/seedData';
+import { COURSES } from '../data/seedData';
 import { formatRelativeTime } from '../utils/storage';
 import { getAuthHeaders } from '../lib/authHeaders';
 import { ProtectedVideoPlayer } from './ProtectedVideoPlayer';
@@ -38,6 +40,7 @@ interface ContentLibraryViewProps {
   activeUser: UserRecord;
   effectiveRole: RoleKey;
   siteConfig: PlatformSettings;
+  availableRegions?: string[];
   onCreateContent: (item: Omit<ContentItem, 'id' | 'views' | 'completions' | 'weeklyDelta' | 'updatedAt'>) => void;
   onToggleOffline: (contentId: string) => void;
   onToggleStatus: (contentId: string) => void;
@@ -58,6 +61,7 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
   activeUser,
   effectiveRole,
   siteConfig,
+  availableRegions,
   onCreateContent,
   onToggleOffline,
   onToggleStatus,
@@ -74,9 +78,11 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
   const [quizResult, setQuizResult] = useState<string | null>(null);
   const [feedbackDraft, setFeedbackDraft] = useState<Record<string, string>>({});
 
-  const availableCourses = siteConfig.customCourses?.length
-    ? siteConfig.customCourses
-    : [...COURSES];
+  const availableCourses = getAllAvailableCourses(siteConfig);
+  const regionOptions =
+    availableRegions && availableRegions.length > 0
+      ? availableRegions
+      : getAllAvailableRegions(siteConfig);
 
   const canAdmin = isAdminRole(effectiveRole);
   const canManageCourses = canAllocateCoursesOrModules(effectiveRole);
@@ -447,7 +453,7 @@ export const ContentLibraryView: React.FC<ContentLibraryViewProps> = ({
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
               >
                 <option value="All Regions">All Regions</option>
-                {REGIONS.map((r) => (
+                {regionOptions.map((r) => (
                   <option key={r} value={r}>{r}</option>
                 ))}
               </select>

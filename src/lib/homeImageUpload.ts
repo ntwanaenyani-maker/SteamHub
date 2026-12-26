@@ -1,4 +1,4 @@
-import { auth } from './firebase';
+import { hasSupabaseSession } from './supabase';
 import { getAuthHeaders } from './authHeaders';
 import type { PlatformSettings } from '../types/steamhub';
 
@@ -9,7 +9,10 @@ export type HomeImageSlot =
   | 'flagship'
   | 'home_gallery'
   | 'login_showcase'
-  | 'brand_logo';
+  | 'brand_logo'
+  | 'dashboard_logo'
+  | 'home_logo'
+  | 'login_logo';
 
 export const ALLOWED_HOME_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 export const MAX_HOME_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -50,7 +53,7 @@ export async function uploadHomeImageFile(
     throw new Error('Image must be 5 MB or smaller.');
   }
 
-  if (hasServerAuth || auth.currentUser) {
+  if (hasServerAuth || hasSupabaseSession()) {
     try {
       const buffer = await file.arrayBuffer();
       const headers = await getAuthHeaders({

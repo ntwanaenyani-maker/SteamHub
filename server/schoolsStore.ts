@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -264,6 +265,7 @@ export function registerSchoolRecord(
     ownerName: string;
     ownerEmail: string;
     region: Exclude<RegionName, 'All Regions'>;
+    allowedCustomRegions?: string[];
     city: string;
     phone: string;
     billingCycle: 'monthly' | 'annual';
@@ -272,6 +274,9 @@ export function registerSchoolRecord(
     websiteMode: 'built_in_homepage' | 'external_link';
     externalWebsiteUrl?: string;
     customHomePage?: Partial<SchoolCustomHomePage>;
+    paymentMethod?: 'online' | 'trial' | 'offline_eft' | 'offline_cash';
+    offlineReference?: string;
+    paymentNotes?: string;
     pricing: SystemPricingConfig;
     addons: AddonConfig[];
   },
@@ -293,7 +298,14 @@ export function registerSchoolRecord(
     return websiteCheck;
   }
 
-  const region = VALID_REGIONS.has(params.region) ? params.region : 'Gauteng North';
+  const customRegionSet = new Set(
+    (params.allowedCustomRegions || []).map((r) => String(r).trim()).filter(Boolean)
+  );
+  const regionCandidate = String(params.region || '').trim() as Exclude<RegionName, 'All Regions'>;
+  const region =
+    VALID_REGIONS.has(regionCandidate) || customRegionSet.has(regionCandidate)
+      ? regionCandidate
+      : 'Gauteng North';
   const schoolType = VALID_SCHOOL_TYPES.has(params.schoolType)
     ? params.schoolType
     : 'Combined Academy';
@@ -307,18 +319,60 @@ export function registerSchoolRecord(
     extraBranches: safeExtraBranches,
   });
 
-  const stamp = Date.now().toString(36).toUpperCase();
-  const schoolId = `sch-${Date.now().toString(36)}`;
-  const branchId = `br-${Date.now().toString(36)}`;
-  const codePrefix = name
-    .replace(/[^A-Za-z]/g, '')
-    .toUpperCase()
-    .slice(0, 4) || 'SCH';
+  // Server-authoritative payment/trial status resolution
+  const requestedMethod = params.paymentMethod || 'online';
+  const allowTrial = params.pricing.allowTrialSignup !== false;
+  const allowOffline = params.pricing.allowOfflinePaymentSignup !== false;
+  let paymentMethod: 'online' | 'trial' | 'offline_eft' | 'offline_cash' = 'online';
+  if (requestedMethod === 'trial' && allowTrial) {
+    paymentMethod = 'trial';
+  } else if (requestedMethod === 'offline_eft' && allowOffline) {
+    paymentMethod = 'offline_eft';
+  } else if (requestedMethod === 'offline_cash' && allowOffline) {
+    paymentMethod = 'offline_cash';
+  } else if (requestedMethod !== 'online') {
+    return { ok: false, error: 'Selected payment option is currently disabled by administrator policy.' };
+  }
+
+  const isTrial = paymentMethod === 'trial' && params.pricing.enabled;
+  const isOffline =
+    (paymentMethod === 'offline_eft' || paymentMethod === 'offline_cash') && params.pricing.enabled;
+  const trialDays = Math.max(1, Math.min(90, Number(params.pricing.trialDays || 14)));
+  const subscriptionStatus: SchoolOrganization['subscriptionStatus'] = isTrial
+    ? 'trial'
+    : isOffline
+    ? 'pending_payment'
+    : 'active';
+
+  const randSuffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+  const stamp = `${Date.now().toString(36).toUpperCase()}-${randSuffix}`;
+  const schoolId = `sch-${Date.now().toString(36)}-${randSuffix.toLowerCase()}`;
+  const branchId = `br-${Date.now().toString(36)}-${randSuffix.toLowerCase()}`;
+  const codePrefix =
+    name
+      .replace(/[^A-Za-z]/g, '')
+      .toUpperCase()
+      .slice(0, 4) || 'SCH';
+
+  const safeOfflineRef = String(params.offlineReference || '')
+    .trim()
+    .slice(0, 64);
+  const lastPaymentRef = isTrial
+    ? `TRIAL-${stamp}`
+    : isOffline
+    ? safeOfflineRef || `OFF-${stamp}`
+    : `PAY-${stamp}`;
+  const trialEndsAt = isTrial
+    ? new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString()
+    : undefined;
+  const paymentNotes = isOffline
+    ? String(params.paymentNotes || '').trim().slice(0, 300) || undefined
+    : undefined;
 
   const school: SchoolOrganization = {
     id: schoolId,
     name,
-    code: `${codePrefix}-${stamp.slice(-3)}`,
+    code: `${codePrefix}-${randSuffix.slice(0, 3)}`,
     schoolType,
     ownerUserId: params.ownerUserId,
     ownerName: params.ownerName.trim().slice(0, 80),
@@ -333,10 +387,13 @@ export function registerSchoolRecord(
     websiteMode: websiteCheck.websiteMode,
     externalWebsiteUrl: websiteCheck.externalWebsiteUrl,
     customHomePage: websiteCheck.customHomePage,
-    subscriptionStatus: 'active',
-    lastPaymentRef: `PAY-${stamp}`,
-    lastPaymentAmountZar: quote.totalZar,
-    paidAt: new Date().toISOString(),
+    subscriptionStatus,
+    paymentMethod,
+    paymentNotes,
+    trialEndsAt,
+    lastPaymentRef,
+    lastPaymentAmountZar: isTrial ? 0 : quote.totalZar,
+    paidAt: subscriptionStatus === 'active' ? new Date().toISOString() : undefined,
     createdAt: new Date().toISOString(),
   };
 

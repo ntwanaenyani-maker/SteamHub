@@ -32,6 +32,7 @@ interface UsersAdminViewProps {
   scopedBranchId?: string;
   apps: SteamApp[];
   availableCourses: string[];
+  availableRegions?: string[];
   activeUser: UserRecord;
   effectiveRole: RoleKey;
   onCreateUser: (payload: {
@@ -123,6 +124,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
   scopedBranchId = 'all',
   apps,
   availableCourses,
+  availableRegions,
   activeUser,
   effectiveRole,
   onCreateUser,
@@ -157,6 +159,10 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
   const [draftNotes, setDraftNotes] = useState('');
 
   const courseOptions = availableCourses.length > 0 ? availableCourses : [...COURSES];
+  const regionOptions = useMemo(() => {
+    if (availableRegions && availableRegions.length > 0) return availableRegions;
+    return Array.from(new Set([...REGIONS, ...branches.map((b) => b.region)])).filter(Boolean);
+  }, [availableRegions, branches]);
   const canAdmin = isAdminRole(effectiveRole) && canAddOrManageLearners(effectiveRole);
   const canAllocate = canAllocateLearners(effectiveRole);
   const learnerDirectory = useMemo(() => users.filter((u) => u.role === 'learner'), [users]);
@@ -484,7 +490,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
               onChange={(e) => setRegion(e.target.value as Exclude<RegionName, 'All Regions'>)}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
             >
-              {REGIONS.map((r) => (
+              {regionOptions.map((r) => (
                 <option key={r} value={r}>{r}</option>
               ))}
             </select>
@@ -554,7 +560,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
             className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131C31] px-3 py-2 text-sm text-slate-800 dark:text-slate-200"
           >
             <option value="All Regions">All regions</option>
-            {REGIONS.map((r) => (
+            {regionOptions.map((r) => (
               <option key={r} value={r}>{r}</option>
             ))}
           </select>

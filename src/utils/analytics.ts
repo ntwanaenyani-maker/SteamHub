@@ -199,14 +199,31 @@ export function buildDeviceBreakdown(sessions: ActiveSession[]): DeviceBucket[] 
 export function buildRegionalMetrics(
   users: UserRecord[],
   sessions: ActiveSession[],
-  content: ContentItem[]
+  content: ContentItem[],
+  availableRegions?: string[]
 ): RegionalMetricRow[] {
-  const regions: Exclude<RegionName, 'All Regions'>[] = [
+  const fallback: string[] = [
     'Gauteng North',
     'Limpopo',
     'Western Cape',
     'KwaZulu-Natal',
   ];
+  const seen = new Set<string>();
+  const regions: string[] = [];
+  const push = (raw?: string) => {
+    const r = String(raw || '').trim();
+    if (!r || r === 'All Regions') return;
+    const k = r.toLowerCase();
+    if (seen.has(k)) return;
+    seen.add(k);
+    regions.push(r);
+  };
+  for (const r of availableRegions && availableRegions.length > 0 ? availableRegions : fallback) {
+    push(r);
+  }
+  for (const u of users) push(u.region);
+  for (const s of sessions) push(s.region);
+  for (const c of content) push(c.region);
 
   return regions.map((region) => {
     const regionUsers = users.filter((u) => u.region === region).length;

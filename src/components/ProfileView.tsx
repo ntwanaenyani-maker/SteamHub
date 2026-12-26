@@ -6,6 +6,7 @@ import { AVATAR_CHOICES, REGIONS } from '../data/seedData';
 import { loadOfflineAvatarDataUrl, saveOfflineAvatarDataUrl } from '../utils/storage';
 import { useOnlineStatus, type PushPermissionState } from '../hooks/usePWA';
 import { getAuthHeaders } from '../lib/authHeaders';
+import { hasSupabaseSession, updateSupabasePassword } from '../lib/supabase';
 import { Avatar } from './Avatar';
 import { PWAInstallButton } from './PWAControls';
 import { QrMatrixSvg } from './QrBarcodeSvg';
@@ -22,6 +23,7 @@ interface ProfileViewProps {
   hasServerAuth?: boolean;
   twoFactorAddonEnabled?: boolean;
   twoFactorPolicy?: TwoFactorPolicy;
+  availableRegions?: string[];
   onUpdateProfile: (updates: {
     nickname: string;
     bio: string;
@@ -43,8 +45,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   hasServerAuth = false,
   twoFactorAddonEnabled = true,
   twoFactorPolicy,
+  availableRegions,
   onUpdateProfile,
 }) => {
+  const regionOptions = availableRegions && availableRegions.length > 0 ? availableRegions : [...REGIONS];
   const isOnline = useOnlineStatus();
   const [displayName] = useState(activeUser.displayName);
   const [nickname, setNickname] = useState(activeUser.nickname || '');
@@ -210,11 +214,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       setPasswordMsg({ ok: false, text: 'New passwords do not match.' });
       return;
     }
-    if (newPassword.length < 6) {
-      setPasswordMsg({ ok: false, text: 'Password must be at least 6 characters.' });
+    if (newPassword.length < 8) {
+      setPasswordMsg({ ok: false, text: 'Password must be at least 8 characters.' });
       return;
     }
     try {
+      if (hasSupabaseSession()) {
+        await updateSupabasePassword(newPassword);
+        setPasswordMsg({ ok: true, text: 'Password successfully updated.' });
+        setCurrentPassword('');
+        setNewPassword('');
+        setConfirmNewPassword('');
+        return;
+      }
       const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const resp = await fetch('/api/auth/change-password', {
         method: 'POST',
@@ -231,8 +243,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       setCurrentPassword('');
       setNewPassword('');
       setConfirmNewPassword('');
-    } catch {
-      setPasswordMsg({ ok: false, text: 'Network error updating password.' });
+    } catch (err) {
+      setPasswordMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Network error updating password.',
+      });
     }
   };
 
@@ -374,7 +389,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 onChange={(e) => setRegion(e.target.value as Exclude<RegionName, 'All Regions'>)}
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 disabled:opacity-60"
               >
-                {REGIONS.map((r) => (
+                {regionOptions.map((r) => (
                   <option key={r} value={r}>{r}</option>
                 ))}
               </select>
@@ -433,7 +448,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <input
                     type="password"
                     required
-                    minLength={6}
+                    minLength={8}
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-slate-900 dark:text-slate-100"
@@ -444,7 +459,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <input
                     type="password"
                     required
-                    minLength={6}
+                    minLength={8}
                     value={confirmNewPassword}
                     onChange={(e) => setConfirmNewPassword(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-slate-900 dark:text-slate-100"

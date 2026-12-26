@@ -2,9 +2,13 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
   Building2,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   CreditCard,
+  Eye,
+  EyeOff,
+  KeyRound,
   Lock,
   Mail,
   Moon,
@@ -20,12 +24,22 @@ import type {
   SchoolOrganization,
   UserRecord,
 } from '../types/steamhub';
-import { ROLE_LABELS, formatZar, isAddonEnabled, isSafeActionTarget } from '../utils/rbac';
+import { ROLE_LABELS, formatZar, getAllAvailableRegions, isAddonEnabled, isSafeActionTarget } from '../utils/rbac';
 import { DEFAULT_BRAND_LOGO, HOME_THEME_EDITORIAL_IMAGE, createDefaultSiteConfig } from '../data/defaultSiteConfig';
-import { REGIONS } from '../data/seedData';
-import { signInWithGoogle } from '../lib/firebase';
+import {
+  isSupabaseConfigured,
+  requestSupabasePasswordReset,
+  signInWithSupabaseEmailPassword,
+  signInWithSupabaseGoogle,
+  signUpWithSupabaseEmailPassword,
+  updateSupabasePassword,
+} from '../lib/supabase';
 import { PWAInstallButton } from './PWAControls';
 import { WhatsAppWidget } from './WhatsAppWidget';
+import {
+  DEFAULT_OFFLINE_PAYMENT_INSTRUCTIONS,
+  buildSchoolSignupPaymentState,
+} from '../utils/schoolFeatures';
 
 export interface AuthenticatedServerUser {
   uid: string;
@@ -41,8 +55,11 @@ export interface AuthenticatedServerUser {
 interface LoginViewProps {
   theme: 'light' | 'dark';
   siteConfig?: PlatformSettings;
+  branches?: BranchRecord[];
   onToggleTheme: () => void;
-  onFirebaseAuthSuccess: (user: UserRecord) => void;
+  passwordRecoveryMode?: boolean;
+  onPasswordRecoveryComplete?: () => void;
+  onFirebaseAuthSuccess?: (user: UserRecord) => void;
   onServerAuthSuccess: (user: AuthenticatedServerUser) => void;
   onDemoSignIn: (role: RoleKey, displayName?: string) => void;
   onSchoolRegistered?: (payload: {
@@ -67,25 +84,41 @@ const ROLE_OPTIONS: { role: RoleKey; hint: string; demoUser: string }[] = [
 export const LoginView: React.FC<LoginViewProps> = ({
   theme,
   siteConfig,
+  branches = [],
   onToggleTheme,
+  passwordRecoveryMode = false,
+  onPasswordRecoveryComplete,
   onFirebaseAuthSuccess,
   onServerAuthSuccess,
   onDemoSignIn,
   onSchoolRegistered,
 }) => {
   const effectiveConfig = siteConfig || createDefaultSiteConfig();
+  const availableRegions = useMemo(
+    () => getAllAvailableRegions(effectiveConfig, branches),
+    [effectiveConfig, branches]
+  );
   const lp = effectiveConfig.loginPage;
   const pricing = effectiveConfig.pricing;
   const isMidnight = effectiveConfig.homePage.theme === 'midnight';
   const [showLegacyForm, setShowLegacyForm] = useState(false);
   const [showSchoolSignup, setShowSchoolSignup] = useState(false);
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>('login');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [region, setRegion] = useState<Exclude<RegionName, 'All Regions'>>('Gauteng North');
+  const [forgotIdentifier, setForgotIdentifier] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [recoveryPassword, setRecoveryPassword] = useState('');
+  const [recoveryConfirm, setRecoveryConfirm] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
   const [previewRole, setPreviewRole] = useState<RoleKey>('super_admin');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -112,7 +145,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
   );
   const [schExternalUrl, setSchExternalUrl] = useState('https://');
   const [schHeadline, setSchHeadline] = useState('');
+  const [schPaymentMethod, setSchPaymentMethod] = useState<
+    'online' | 'trial' | 'offline_eft' | 'offline_cash'
+  >('online');
+  const [schOfflineRef, setSchOfflineRef] = useState('');
+  const [schPaymentNotes, setSchPaymentNotes] = useState('');
   const [schBusy, setSchBusy] = useState(false);
+
+  const allowTrialOption = pricing.allowTrialSignup !== false;
+  const allowOfflineOption = pricing.allowOfflinePaymentSignup !== false;
+  const isOfflineMethod = schPaymentMethod === 'offline_eft' || schPaymentMethod === 'offline_cash';
+  const trialDays = Math.max(1, pricing.trialDays || 14);
 
   const enabledAddons = useMemo(
     () => effectiveConfig.addons.filter((a) => a.enabled),
@@ -170,6 +213,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setError('Enter a valid admin username (3+ characters) and password (8+ characters).');
       return;
     }
+    const computedPayment = buildSchoolSignupPaymentState({
+      method: pricing.enabled ? schPaymentMethod : 'online',
+      quotedTotalZar: schoolQuote.total,
+      trialDays,
+      offlineReference: schOfflineRef,
+    });
     setSchBusy(true);
     try {
       const resp = await fetch('/api/schools/register', {
@@ -191,6 +240,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
           extraBranchesPurchased: schExtraBranches,
           websiteMode: schWebsiteMode,
           externalWebsiteUrl: schWebsiteMode === 'external_link' ? schExternalUrl.trim() : undefined,
+          paymentMethod: computedPayment.paymentMethod,
+          offlineReference: isOfflineMethod ? computedPayment.lastPaymentRef : undefined,
+          paymentNotes: isOfflineMethod ? schPaymentNotes.trim() : undefined,
+          trialEndsAt: computedPayment.trialEndsAt,
+          subscriptionStatus: computedPayment.subscriptionStatus,
           customHomePage:
             schWebsiteMode === 'built_in_homepage'
               ? {
@@ -221,8 +275,21 @@ export const LoginView: React.FC<LoginViewProps> = ({
           lastActiveAt: new Date().toISOString(),
           createdAt: new Date().toISOString(),
         };
+        const enrichedSchool: SchoolOrganization = {
+          ...data.school,
+          subscriptionStatus: data.school.subscriptionStatus || computedPayment.subscriptionStatus,
+          paymentMethod: data.school.paymentMethod || computedPayment.paymentMethod,
+          paymentNotes:
+            data.school.paymentNotes || (isOfflineMethod ? schPaymentNotes.trim() || undefined : undefined),
+          trialEndsAt: data.school.trialEndsAt || computedPayment.trialEndsAt,
+          lastPaymentRef: data.school.lastPaymentRef || computedPayment.lastPaymentRef,
+          lastPaymentAmountZar:
+            typeof data.school.lastPaymentAmountZar === 'number'
+              ? data.school.lastPaymentAmountZar
+              : computedPayment.lastPaymentAmountZar,
+        };
         onSchoolRegistered({
-          school: data.school,
+          school: enrichedSchool,
           primaryBranch: data.primaryBranch,
           user: createdUser,
           serverAuthed: true,
@@ -269,10 +336,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   footerNote: `${schName.trim()} · School Portal`,
                 }
               : undefined,
-          subscriptionStatus: 'active',
-          lastPaymentRef: `PAY-${stamp}`,
-          lastPaymentAmountZar: schoolQuote.total,
-          paidAt: new Date().toISOString(),
+          subscriptionStatus: computedPayment.subscriptionStatus,
+          paymentMethod: computedPayment.paymentMethod,
+          paymentNotes: isOfflineMethod ? schPaymentNotes.trim() || undefined : undefined,
+          trialEndsAt: computedPayment.trialEndsAt,
+          lastPaymentRef: computedPayment.lastPaymentRef,
+          lastPaymentAmountZar: computedPayment.lastPaymentAmountZar,
+          paidAt: computedPayment.subscriptionStatus === 'active' ? new Date().toISOString() : undefined,
           createdAt: new Date().toISOString(),
         };
         const primaryBranch: BranchRecord = {
@@ -316,19 +386,20 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   const handleGoogleSignIn = async () => {
     setError(null);
+    if (!isSupabaseConfigured()) {
+      setError(
+        'Supabase Auth is not connected yet. Add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in Settings → Secrets, or use a role preview below.'
+      );
+      return;
+    }
     setGoogleBusy(true);
     try {
-      const user = await signInWithGoogle();
-      onFirebaseAuthSuccess(user);
+      await signInWithSupabaseGoogle();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
-      if (/popup-closed-by-user/i.test(msg)) {
-        setError('Google sign-in popup was closed before completing.');
-      } else if (/popup-blocked/i.test(msg)) {
-        setError('Please allow popups in your browser to sign in with Google.');
-      } else {
-        setError('Unable to complete Google sign-in right now. Try again or use a role preview below.');
-      }
+      setError(
+        msg || 'Unable to complete Google sign-in with Supabase right now. Try again or use a role preview below.'
+      );
     } finally {
       setGoogleBusy(false);
     }
@@ -337,22 +408,111 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setNotice(null);
+
+    if (mode === 'register') {
+      const cleanName = displayName.trim();
+      const cleanUser = username.trim().toLowerCase().replace(/\s+/g, '.').replace(/[^a-z0-9._-]/g, '');
+      const cleanEmail = email.trim().toLowerCase();
+      if (cleanName.length < 2) {
+        setError('Please enter your full name (at least 2 characters).');
+        return;
+      }
+      if (cleanUser.length < 3) {
+        setError('Username must be at least 3 characters (letters, numbers, dots, hyphens, underscores).');
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+        setError('Please enter a valid email address.');
+        return;
+      }
+      if (password.length < 8) {
+        setError('Password must be at least 8 characters long.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
+
+      setBusy(true);
+      try {
+        if (isSupabaseConfigured()) {
+          const result = await signUpWithSupabaseEmailPassword({
+            email: cleanEmail,
+            password,
+            displayName: cleanName,
+            region,
+          });
+          if (result.user && onFirebaseAuthSuccess) {
+            onFirebaseAuthSuccess(result.user);
+            return;
+          }
+          if (result.needsEmailConfirmation) {
+            setNotice(
+              `Account created for ${cleanEmail}. Check your inbox for the verification link before signing in.`
+            );
+            setMode('login');
+            setIdentifier(cleanEmail);
+            setPassword('');
+            setConfirmPassword('');
+            return;
+          }
+        }
+
+        const resp = await fetch('/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            displayName: cleanName,
+            username: cleanUser,
+            email: cleanEmail,
+            password,
+            region,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          setError(data.error || 'Could not create account.');
+          return;
+        }
+        if (data.user) {
+          onServerAuthSuccess(data.user as AuthenticatedServerUser);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to reach the authentication server.');
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    // Login flow
     setBusy(true);
     try {
-      const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
-      const payload =
-        mode === 'login'
-          ? { identifier, password }
-          : { displayName, username, email, password, region };
-      const resp = await fetch(endpoint, {
+      const cleanId = identifier.trim();
+      if (isSupabaseConfigured() && cleanId.includes('@')) {
+        try {
+          const sbUser = await signInWithSupabaseEmailPassword(cleanId, password);
+          if (onFirebaseAuthSuccess) {
+            onFirebaseAuthSuccess(sbUser);
+            return;
+          }
+        } catch {
+          // Fall through cleanly to local server account login
+        }
+      }
+
+      const resp = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ identifier: cleanId, password }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
-        setError(data.error || 'Authentication failed.');
+        setError(data.error || 'Invalid username, email, or password.');
         return;
       }
       if (data.requires2fa && data.challengeToken) {
@@ -361,7 +521,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           challengeToken: data.challengeToken,
           methods,
           maskedEmail: data.maskedEmail || 'your email',
-          displayName: data.userPreview?.displayName || identifier,
+          displayName: data.userPreview?.displayName || cleanId,
         });
         setTwoFaMethod(methods.includes('totp') ? 'totp' : 'email');
         setTwoFaCode('');
@@ -373,6 +533,135 @@ export const LoginView: React.FC<LoginViewProps> = ({
       }
     } catch {
       setError('Unable to reach the authentication server.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const target = forgotIdentifier.trim().toLowerCase();
+    if (!target) {
+      setError('Enter your email address or username.');
+      return;
+    }
+    setBusy(true);
+    try {
+      let supabaseSent = false;
+      if (isSupabaseConfigured() && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(target)) {
+        try {
+          await requestSupabasePasswordReset(target);
+          supabaseSent = true;
+        } catch {
+          // Continue to local reset check so non-Supabase accounts can still recover
+        }
+      }
+
+      const resp = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ email: target, identifier: target }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok && !supabaseSent) {
+        setError(data.error || 'Unable to start password reset right now.');
+        return;
+      }
+
+      if (data.sandboxResetToken) {
+        setResetToken(String(data.sandboxResetToken));
+        setNotice(
+          `Reset code prepared for ${data.maskedEmail || target} (Preview code auto-filled below). Enter your new password.`
+        );
+        setMode('reset');
+        return;
+      }
+
+      if (supabaseSent) {
+        setNotice(
+          `Password reset link sent to ${target}. Check your inbox and spam folder, or enter a reset code below.`
+        );
+      } else {
+        setNotice(
+          data.message ||
+            'If an active account matches that email or username, password reset instructions have been prepared.'
+        );
+      }
+      setMode('reset');
+    } catch {
+      setError('Unable to reach the password reset service.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (!resetToken.trim()) {
+      setError('Enter your password reset code.');
+      return;
+    }
+    if (resetNewPassword.length < 8) {
+      setError('New password must be at least 8 characters long.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setError('New passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const resp = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ token: resetToken.trim(), newPassword: resetNewPassword }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setError(data.error || 'Invalid or expired reset code.');
+        return;
+      }
+      setNotice('Your password has been reset. Sign in with your new password.');
+      setMode('login');
+      setIdentifier(forgotIdentifier.trim());
+      setPassword('');
+      setResetToken('');
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+    } catch {
+      setError('Unable to reach the password reset service.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSupabaseRecoverySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (recoveryPassword.length < 8) {
+      setError('New password must be at least 8 characters long.');
+      return;
+    }
+    if (recoveryPassword !== recoveryConfirm) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await updateSupabasePassword(recoveryPassword);
+      setRecoveryPassword('');
+      setRecoveryConfirm('');
+      setNotice('Your password has been updated. You can now sign in.');
+      onPasswordRecoveryComplete?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update password.');
     } finally {
       setBusy(false);
     }
@@ -439,7 +728,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   const showcaseImage = lp.showcaseImageUrl || effectiveConfig.homePage.heroImageUrl;
-  const brandLogo = effectiveConfig.brandLogoUrl || DEFAULT_BRAND_LOGO;
+  const brandLogo =
+    effectiveConfig.loginPageLogoUrl ||
+    effectiveConfig.loginPage?.logoUrl ||
+    effectiveConfig.brandLogoUrl ||
+    DEFAULT_BRAND_LOGO;
 
   const handleLogoHomeClick = () => {
     setShowSchoolSignup(false);
@@ -569,7 +862,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               {lp.title || 'Sign in to SteamHub'}
             </h2>
             <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-              {lp.subtitle || 'Sign in securely with Firebase Authentication using your Google account.'}
+              {lp.subtitle || 'Sign in securely with Supabase Authentication using your Google account.'}
             </p>
 
             {error && (
@@ -581,7 +874,67 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </div>
             )}
 
-            {pending2fa ? (
+            {notice && (
+              <div
+                role="status"
+                className="mt-4 flex items-start gap-2 rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-300"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{notice}</span>
+              </div>
+            )}
+
+            {passwordRecoveryMode ? (
+              <form
+                onSubmit={handleSupabaseRecoverySubmit}
+                className="mt-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-4"
+              >
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
+                  <KeyRound className="w-4 h-4 text-[#3B5BDB]" aria-hidden="true" />
+                  Set your new password
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Choose a strong new password (8+ characters) for your SteamHub account.
+                </p>
+                <div>
+                  <label htmlFor="rec-pass" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    New password
+                  </label>
+                  <input
+                    id="rec-pass"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={recoveryPassword}
+                    onChange={(e) => setRecoveryPassword(e.target.value)}
+                    autoComplete="new-password"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="rec-confirm" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Confirm new password
+                  </label>
+                  <input
+                    id="rec-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={recoveryConfirm}
+                    onChange={(e) => setRecoveryConfirm(e.target.value)}
+                    autoComplete="new-password"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white py-2.5 text-sm font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {busy ? 'Updating password…' : 'Save new password'}
+                </button>
+              </form>
+            ) : pending2fa ? (
               <form
                 onSubmit={handleVerify2faSubmit}
                 className="mt-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5 space-y-4"
@@ -709,27 +1062,62 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
             {lp.showStaffLogin && (
               <>
-                <button
-                  type="button"
-                  onClick={() => setShowLegacyForm((v) => !v)}
-                  className="mt-3 w-full inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  Use staff username &amp; password
-                  {showLegacyForm ? (
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  )}
-                </button>
+                <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowLegacyForm((v) => !v || mode !== 'login');
+                      setMode('login');
+                      setError(null);
+                      setNotice(null);
+                    }}
+                    className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    Email / username sign in
+                    {showLegacyForm && mode === 'login' ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowLegacyForm(true);
+                        setMode('register');
+                        setError(null);
+                        setNotice(null);
+                      }}
+                      className="font-semibold text-[#3B5BDB] dark:text-[#7493FF] hover:underline cursor-pointer"
+                    >
+                      Create account
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowLegacyForm(true);
+                        setMode('forgot');
+                        setForgotIdentifier(identifier);
+                        setError(null);
+                        setNotice(null);
+                      }}
+                      className="font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:underline cursor-pointer"
+                    >
+                      Forgot password?
+                    </button>
+                  </div>
+                </div>
 
                 {showLegacyForm && (
                   <>
-                    <div className="mt-3 grid grid-cols-2 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 p-1">
+                    <div className="mt-3 grid grid-cols-3 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 p-1">
                       <button
                         type="button"
                         onClick={() => {
                           setMode('login');
                           setError(null);
+                          setNotice(null);
                         }}
                         className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                           mode === 'login'
@@ -744,6 +1132,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         onClick={() => {
                           setMode('register');
                           setError(null);
+                          setNotice(null);
                         }}
                         className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                           mode === 'register'
@@ -753,8 +1142,133 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       >
                         Create account
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('forgot');
+                          setForgotIdentifier(identifier);
+                          setError(null);
+                          setNotice(null);
+                        }}
+                        className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                          mode === 'forgot' || mode === 'reset'
+                            ? 'bg-white dark:bg-[#131C31] text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        Reset
+                      </button>
                     </div>
 
+                    {mode === 'forgot' ? (
+                      <form onSubmit={handleForgotPasswordSubmit} className="mt-3 space-y-3">
+                        <p className="text-xs text-slate-600 dark:text-slate-400">
+                          Enter your account email or username and we will send or prepare a password reset code.
+                        </p>
+                        <div>
+                          <label
+                            htmlFor="forgot-identifier"
+                            className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                          >
+                            Email or username
+                          </label>
+                          <input
+                            id="forgot-identifier"
+                            type="text"
+                            required
+                            value={forgotIdentifier}
+                            onChange={(e) => setForgotIdentifier(e.target.value)}
+                            placeholder="you@school.org or ava.mokoena"
+                            autoComplete="username"
+                            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131C31] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131C31] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-900 dark:text-slate-100 px-4 py-2 text-sm font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                        >
+                          <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                          {busy ? 'Preparing reset…' : 'Send password reset code'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMode('reset');
+                            setError(null);
+                          }}
+                          className="w-full text-center text-xs font-medium text-[#3B5BDB] dark:text-[#7493FF] hover:underline cursor-pointer"
+                        >
+                          Already have a reset code? Enter it here
+                        </button>
+                      </form>
+                    ) : mode === 'reset' ? (
+                      <form onSubmit={handleResetPasswordSubmit} className="mt-3 space-y-3">
+                        <div>
+                          <label
+                            htmlFor="reset-token"
+                            className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                          >
+                            Reset code
+                          </label>
+                          <input
+                            id="reset-token"
+                            type="text"
+                            required
+                            value={resetToken}
+                            onChange={(e) => setResetToken(e.target.value)}
+                            placeholder="Paste your reset code"
+                            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131C31] px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label
+                              htmlFor="reset-new-password"
+                              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                            >
+                              New password (8+)
+                            </label>
+                            <input
+                              id="reset-new-password"
+                              type={showPassword ? 'text' : 'password'}
+                              required
+                              minLength={8}
+                              value={resetNewPassword}
+                              onChange={(e) => setResetNewPassword(e.target.value)}
+                              autoComplete="new-password"
+                              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131C31] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="reset-confirm-password"
+                              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                            >
+                              Confirm password
+                            </label>
+                            <input
+                              id="reset-confirm-password"
+                              type={showPassword ? 'text' : 'password'}
+                              required
+                              minLength={8}
+                              value={resetConfirmPassword}
+                              onChange={(e) => setResetConfirmPassword(e.target.value)}
+                              autoComplete="new-password"
+                              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131C31] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40"
+                            />
+                          </div>
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-4 py-2 text-sm font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                          {busy ? 'Resetting password…' : 'Update password'}
+                        </button>
+                      </form>
+                    ) : (
                     <form onSubmit={handleAuthSubmit} className="mt-3 space-y-3">
                       {mode === 'login' ? (
                         <>
@@ -771,28 +1285,52 @@ export const LoginView: React.FC<LoginViewProps> = ({
                               required
                               value={identifier}
                               onChange={(e) => setIdentifier(e.target.value)}
-                              placeholder="director.steamhub"
+                              placeholder="director.steamhub or you@school.org"
                               autoComplete="username"
                               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131C31] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40"
                             />
                           </div>
                           <div>
-                            <label
-                              htmlFor="login-password"
-                              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                            >
-                              Password
-                            </label>
-                            <input
-                              id="login-password"
-                              type="password"
-                              required
-                              value={password}
-                              onChange={(e) => setPassword(e.target.value)}
-                              placeholder="Enter your password"
-                              autoComplete="current-password"
-                              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131C31] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40"
-                            />
+                            <div className="flex items-center justify-between mb-1">
+                              <label
+                                htmlFor="login-password"
+                                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                              >
+                                Password
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setForgotIdentifier(identifier);
+                                  setMode('forgot');
+                                  setError(null);
+                                  setNotice(null);
+                                }}
+                                className="text-[11px] font-medium text-[#3B5BDB] dark:text-[#7493FF] hover:underline cursor-pointer"
+                              >
+                                Forgot password?
+                              </button>
+                            </div>
+                            <div className="relative">
+                              <input
+                                id="login-password"
+                                type={showPassword ? 'text' : 'password'}
+                                required
+                                value={password}
+                                onChange={(e) => setPassword(e.target.value)}
+                                placeholder="Enter your password"
+                                autoComplete="current-password"
+                                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131C31] pl-3 pr-9 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowPassword((v) => !v)}
+                                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                              >
+                                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                              </button>
+                            </div>
                           </div>
                         </>
                       ) : (
@@ -866,7 +1404,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                                 }
                                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131C31] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40"
                               >
-                                {REGIONS.map((r) => (
+                                {availableRegions.map((r) => (
                                   <option key={r} value={r}>
                                     {r}
                                   </option>
@@ -874,23 +1412,53 @@ export const LoginView: React.FC<LoginViewProps> = ({
                               </select>
                             </div>
                           </div>
-                          <div>
-                            <label
-                              htmlFor="reg-password"
-                              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                            >
-                              Password (8+ characters)
-                            </label>
-                            <input
-                              id="reg-password"
-                              type="password"
-                              required
-                              minLength={8}
-                              value={password}
-                              onChange={(e) => setPassword(e.target.value)}
-                              autoComplete="new-password"
-                              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131C31] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40"
-                            />
+                          <div className="grid grid-cols-2 gap-3">
+                            <div>
+                              <label
+                                htmlFor="reg-password"
+                                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                              >
+                                Password (8+ chars)
+                              </label>
+                              <div className="relative">
+                                <input
+                                  id="reg-password"
+                                  type={showPassword ? 'text' : 'password'}
+                                  required
+                                  minLength={8}
+                                  value={password}
+                                  onChange={(e) => setPassword(e.target.value)}
+                                  autoComplete="new-password"
+                                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131C31] pl-3 pr-9 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setShowPassword((v) => !v)}
+                                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                                >
+                                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                </button>
+                              </div>
+                            </div>
+                            <div>
+                              <label
+                                htmlFor="reg-confirm-password"
+                                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                              >
+                                Confirm password
+                              </label>
+                              <input
+                                id="reg-confirm-password"
+                                type={showPassword ? 'text' : 'password'}
+                                required
+                                minLength={8}
+                                value={confirmPassword}
+                                onChange={(e) => setConfirmPassword(e.target.value)}
+                                autoComplete="new-password"
+                                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131C31] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40"
+                              />
+                            </div>
                           </div>
                         </>
                       )}
@@ -902,12 +1470,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       >
                         <Lock className="w-3.5 h-3.5" aria-hidden="true" />
                         {busy
-                          ? 'Authenticating…'
+                          ? 'Please wait…'
                           : mode === 'login'
                           ? 'Sign in with password'
-                          : 'Create learner account'}
+                          : 'Create account'}
                       </button>
                     </form>
+                    )}
                   </>
                 )}
               </>
@@ -973,7 +1542,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         }
                         className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
                       >
-                        {REGIONS.map((r) => (
+                        {availableRegions.map((r) => (
                           <option key={r} value={r}>
                             {r}
                           </option>
@@ -1177,6 +1746,113 @@ export const LoginView: React.FC<LoginViewProps> = ({
                           </strong>
                         </div>
                       )}
+
+                      {/* Payment Option: Online vs Free Trial vs Offline Payment */}
+                      {pricing.enabled && (allowTrialOption || allowOfflineOption) && (
+                        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                          <span className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                            Activation &amp; Payment Method
+                          </span>
+                          <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 p-1">
+                            <button
+                              type="button"
+                              onClick={() => setSchPaymentMethod('online')}
+                              className={`py-1.5 px-1 rounded text-[11px] font-semibold cursor-pointer ${
+                                schPaymentMethod === 'online'
+                                  ? 'bg-white dark:bg-[#131C31] text-slate-900 dark:text-white shadow-xs'
+                                  : 'text-slate-600 dark:text-slate-400'
+                              }`}
+                            >
+                              Online Payment
+                            </button>
+                            {allowTrialOption && (
+                              <button
+                                type="button"
+                                onClick={() => setSchPaymentMethod('trial')}
+                                className={`py-1.5 px-1 rounded text-[11px] font-semibold cursor-pointer ${
+                                  schPaymentMethod === 'trial'
+                                    ? 'bg-white dark:bg-[#131C31] text-emerald-700 dark:text-emerald-300 shadow-xs'
+                                    : 'text-slate-600 dark:text-slate-400'
+                                }`}
+                              >
+                                Free Trial ({trialDays}d)
+                              </button>
+                            )}
+                            {allowOfflineOption && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSchPaymentMethod((prev) =>
+                                    prev === 'offline_cash' ? 'offline_cash' : 'offline_eft'
+                                  )
+                                }
+                                className={`py-1.5 px-1 rounded text-[11px] font-semibold cursor-pointer ${
+                                  isOfflineMethod
+                                    ? 'bg-white dark:bg-[#131C31] text-amber-700 dark:text-amber-300 shadow-xs'
+                                    : 'text-slate-600 dark:text-slate-400'
+                                }`}
+                              >
+                                Offline Payment
+                              </button>
+                            )}
+                          </div>
+
+                          {schPaymentMethod === 'trial' && (
+                            <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2 text-[11px] text-emerald-800 dark:text-emerald-200">
+                              Start immediately with <strong>R0 due today</strong> for {trialDays} days. Full workspace access stays active while you evaluate.
+                            </div>
+                          )}
+
+                          {isOfflineMethod && (
+                            <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 space-y-2 text-[11px]">
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setSchPaymentMethod('offline_eft')}
+                                  className={`py-1.5 rounded border text-[11px] font-semibold cursor-pointer ${
+                                    schPaymentMethod === 'offline_eft'
+                                      ? 'border-amber-500 bg-white dark:bg-[#131C31] text-amber-800 dark:text-amber-200'
+                                      : 'border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                                  }`}
+                                >
+                                  EFT Bank Transfer
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSchPaymentMethod('offline_cash')}
+                                  className={`py-1.5 rounded border text-[11px] font-semibold cursor-pointer ${
+                                    schPaymentMethod === 'offline_cash'
+                                      ? 'border-amber-500 bg-white dark:bg-[#131C31] text-amber-800 dark:text-amber-200'
+                                      : 'border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                                  }`}
+                                >
+                                  Cash / Branch Deposit
+                                </button>
+                              </div>
+                              <p className="text-amber-900 dark:text-amber-200 leading-relaxed">
+                                {pricing.offlinePaymentInstructions || DEFAULT_OFFLINE_PAYMENT_INSTRUCTIONS}
+                              </p>
+                              <input
+                                value={schOfflineRef}
+                                onChange={(e) => setSchOfflineRef(e.target.value)}
+                                placeholder="Payment reference (e.g. SCH-EFT-2027)"
+                                aria-label="Offline payment reference"
+                                className="w-full rounded-md border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                              />
+                              <input
+                                value={schPaymentNotes}
+                                onChange={(e) => setSchPaymentNotes(e.target.value)}
+                                placeholder="Proof of payment note / deposit branch (optional)"
+                                aria-label="Offline payment proof note"
+                                className="w-full rounded-md border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                              />
+                              <p className="text-[10px] text-amber-800/80 dark:text-amber-300/80">
+                                Status will be marked <strong>Pending Payment</strong> until approved by the Super Admin.
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <button
@@ -1187,9 +1863,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       <CreditCard className="w-3.5 h-3.5" aria-hidden="true" />
                       {schBusy
                         ? 'Creating school workspace…'
-                        : pricing.enabled
-                        ? `Pay ${formatZar(schoolQuote.total)} & Launch School`
-                        : 'Create School Account & Launch'}
+                        : !pricing.enabled
+                        ? 'Create School Account & Launch'
+                        : schPaymentMethod === 'trial'
+                        ? `Start ${trialDays}-Day Free Trial`
+                        : isOfflineMethod
+                        ? 'Submit Offline Payment Registration'
+                        : `Pay ${formatZar(schoolQuote.total)} & Launch School`}
                     </button>
                   </form>
                 )}

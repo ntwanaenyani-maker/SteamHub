@@ -35,6 +35,9 @@ import {
   Utensils,
   Layers,
   ExternalLink,
+  Settings2,
+  Pencil,
+  Check,
 } from 'lucide-react';
 import type {
   AppStateData,
@@ -56,6 +59,8 @@ import {
   canAllocateCoursesOrModules,
   canAllocateLearners,
   canUserAccessSection,
+  getAllAvailableCourses,
+  getAllAvailableRegions,
   getEffectiveSections,
   getLinkedLearnerIds,
   isAddonEnabled,
@@ -82,8 +87,14 @@ import {
   saveWorkspaceState,
 } from './utils/storage';
 import { useOnlineStatus, usePushNotifications } from './hooks/usePWA';
-import { onAuthStateChanged } from 'firebase/auth';
-import { auth, signOutFirebase, syncFirebaseUserProfile } from './lib/firebase';
+import {
+  hasSupabaseSession,
+  isSupabaseConfigured,
+  onSupabaseAuthStateChange,
+  saveSiteConfigToSupabase,
+  signOutSupabase,
+  syncSupabaseUserProfile,
+} from './lib/supabase';
 import { getAuthHeaders } from './lib/authHeaders';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
@@ -128,6 +139,13 @@ import { SmartTimetableView } from './components/SmartTimetableView';
 import { DigitalLibraryView } from './components/DigitalLibraryView';
 import { AlumniMentorshipView } from './components/AlumniMentorshipView';
 import { TutorMarketplaceView } from './components/TutorMarketplaceView';
+import { PageCustomBanner, PageCustomizeModal } from './components/PageCustomizeModal';
+import {
+  DEFAULT_CURRICULUM_FRAMEWORKS,
+  DEFAULT_DIGITAL_BOOKS,
+  DEFAULT_SMART_TIMETABLES,
+  applySidebarNavOverrides,
+} from './utils/schoolFeatures';
 import {
   AuditLogView,
   BillingView,
@@ -193,6 +211,10 @@ function SteamHubApp() {
   const [hasServerAuth, setHasServerAuth] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+  const [pageCustomizeOpen, setPageCustomizeOpen] = useState(false);
+  const [editingNavKey, setEditingNavKey] = useState<NavSection | null>(null);
+  const [editingNavValue, setEditingNavValue] = useState('');
+  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
 
   useEffect(() => {
     const onQuotaExceeded = () => setGmpQuotaExceeded(true);
@@ -214,12 +236,17 @@ function SteamHubApp() {
     saveThemePreference(theme);
   }, [theme]);
 
-  // Restore Firebase Authentication session when present
+  // Restore Supabase Authentication session and handle password recovery links
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (!fbUser) return;
+    const unsubscribe = onSupabaseAuthStateChange(async (sbUser, _session, event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecoveryMode(true);
+        setActiveUserId(null);
+        return;
+      }
+      if (!sbUser) return;
       try {
-        const synced = await syncFirebaseUserProfile(fbUser);
+        const synced = await syncSupabaseUserProfile(sbUser);
         setData((prev) => {
           const exists = prev.users.find((u) => u.id === synced.id);
           if (exists) {
@@ -236,7 +263,7 @@ function SteamHubApp() {
         saveLastUserId(synced.id);
         setHasServerAuth(true);
       } catch {
-        // Keep existing local session if Firestore rules reject profile sync
+        // Keep existing local session if Supabase RLS or schema setup is pending
       }
     });
     return unsubscribe;
@@ -428,6 +455,61 @@ function SteamHubApp() {
       customRolePreview,
     ]
   );
+  const availableRegions = useMemo(
+    () => getAllAvailableRegions(data.siteConfig, data.branches),
+    [data.siteConfig, data.branches]
+  );
+  const availableCourses = useMemo(
+    () => getAllAvailableCourses(data.siteConfig),
+    [data.siteConfig]
+  );
+  const orderedNavSections = useMemo(
+    () =>
+      applySidebarNavOverrides(
+        navSections,
+        data.siteConfig.sidebarNavOverrides,
+        isAdminRole(effectiveRole)
+      ),
+    [navSections, data.siteConfig.sidebarNavOverrides, effectiveRole]
+  );
+
+  const getNavLabel = (key: NavSection) =>
+    data.siteConfig.sidebarNavOverrides?.[key]?.label?.trim() || NAV_META[key].label;
+
+  const commitInlineNavRename = (key: NavSection) => {
+    const trimmed = editingNavValue.trim().slice(0, 40);
+    const defaultLabel = NAV_META[key].label;
+    const currentLabel = getNavLabel(key);
+    setEditingNavKey(null);
+    if (!trimmed || trimmed === currentLabel) return;
+    const nextOverrides = { ...(data.siteConfig.sidebarNavOverrides || {}) };
+    const existing = { ...(nextOverrides[key] || {}) };
+    if (trimmed === defaultLabel) {
+      delete existing.label;
+      if (Object.keys(existing).length === 0) delete nextOverrides[key];
+      else nextOverrides[key] = existing;
+      saveSiteConfig(
+        {
+          ...data.siteConfig,
+          sidebarNavOverrides: nextOverrides,
+          updatedAt: new Date().toISOString(),
+        },
+        `Reset sidebar menu "${defaultLabel}" to default`
+      );
+      showToast(`Reset menu item to "${defaultLabel}".`);
+      return;
+    }
+    nextOverrides[key] = { ...existing, label: trimmed };
+    saveSiteConfig(
+      {
+        ...data.siteConfig,
+        sidebarNavOverrides: nextOverrides,
+        updatedAt: new Date().toISOString(),
+      },
+      `Renamed sidebar menu "${defaultLabel}" to "${trimmed}"`
+    );
+    showToast(`Renamed "${currentLabel}" to "${trimmed}".`);
+  };
 
   const sidebarPinnedPages = useMemo(() => {
     if (!navSections.includes('pages')) return [];
@@ -577,7 +659,18 @@ function SteamHubApp() {
         return {
           ...prev,
           users: prev.users.map((u) =>
-            u.id === existing.id ? { ...u, lastActiveAt: new Date().toISOString() } : u
+            u.id === existing.id
+              ? {
+                  ...u,
+                  displayName: srv.displayName,
+                  email: srv.email,
+                  role: srv.role,
+                  region: srv.region,
+                  status: srv.status,
+                  ...(srv.schoolId ? { schoolId: srv.schoolId } : {}),
+                  lastActiveAt: new Date().toISOString(),
+                }
+              : u
           ),
         };
       }
@@ -664,7 +757,7 @@ function SteamHubApp() {
   };
 
   const handleLogout = async () => {
-    await signOutFirebase().catch(() => {});
+    await signOutSupabase().catch(() => {});
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
     setActiveUserId(null);
     saveLastUserId(null);
@@ -696,8 +789,11 @@ function SteamHubApp() {
   const saveSiteConfig = (nextConfig: PlatformSettings, auditLabel: string) => {
     setData((prev) => ({ ...prev, siteConfig: nextConfig }));
     appendAudit('Updated platform settings', auditLabel, 'Saved settings, theme, addons, or capture rules.');
-    if (!hasServerAuth && !auth.currentUser) {
+    if (!hasServerAuth && !hasSupabaseSession()) {
       return;
+    }
+    if (isSupabaseConfigured() && hasSupabaseSession()) {
+      void saveSiteConfigToSupabase(nextConfig);
     }
     getAuthHeaders({ 'Content-Type': 'application/json' })
       .then((headers) =>
@@ -771,7 +867,13 @@ function SteamHubApp() {
         <LoginView
           theme={theme}
           siteConfig={data.siteConfig}
+          branches={data.branches}
           onToggleTheme={handleToggleTheme}
+          passwordRecoveryMode={passwordRecoveryMode}
+          onPasswordRecoveryComplete={() => {
+            setPasswordRecoveryMode(false);
+            showToast('Password updated. Sign in with your new password.');
+          }}
           onFirebaseAuthSuccess={handleFirebaseAuthSuccess}
           onServerAuthSuccess={handleServerAuthSuccess}
           onDemoSignIn={handleDemoSignIn}
@@ -824,7 +926,11 @@ function SteamHubApp() {
             className="flex items-center gap-2.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3B5BDB]/40 cursor-pointer"
           >
             <img
-              src={data.siteConfig.brandLogoUrl || DEFAULT_BRAND_LOGO}
+              src={
+                data.siteConfig.dashboardLogoUrl ||
+                data.siteConfig.brandLogoUrl ||
+                DEFAULT_BRAND_LOGO
+              }
               alt={data.siteConfig.brandName}
               referrerPolicy="no-referrer"
               className="h-11 w-auto max-w-[180px] object-contain"
@@ -841,35 +947,104 @@ function SteamHubApp() {
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label="Main navigation">
-          {navSections.map((key) => {
+          {orderedNavSections.map((key) => {
             const meta = NAV_META[key];
             const Icon = meta.icon;
             const active = section === key;
+            const canInlineRename = isSuperAdmin(effectiveRole);
+            const displayLabel = getNavLabel(key);
+
+            if (canInlineRename && editingNavKey === key) {
+              return (
+                <form
+                  key={key}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    commitInlineNavRename(key);
+                  }}
+                  className="flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#3B5BDB] bg-white dark:bg-slate-900"
+                >
+                  <Icon className="w-4 h-4 shrink-0 text-[#3B5BDB]" aria-hidden="true" />
+                  <input
+                    autoFocus
+                    value={editingNavValue}
+                    maxLength={40}
+                    onChange={(e) => setEditingNavValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setEditingNavKey(null);
+                      }
+                    }}
+                    aria-label={`New name for ${meta.label}`}
+                    className="flex-1 min-w-0 bg-transparent text-xs font-medium text-slate-900 dark:text-slate-100 outline-none"
+                  />
+                  <button
+                    type="submit"
+                    aria-label="Save menu name"
+                    className="p-1 rounded bg-[#3B5BDB] text-white hover:bg-[#324FC4] cursor-pointer shrink-0"
+                  >
+                    <Check className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingNavKey(null)}
+                    aria-label="Cancel rename"
+                    className="p-1 rounded text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </form>
+              );
+            }
+
             return (
-              <button
+              <div
                 key={key}
-                type="button"
-                onClick={() => handleNavigate(key)}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                className={`group flex items-center rounded-lg transition-colors ${
                   active
                     ? 'bg-[#3B5BDB] text-white'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
                 }`}
               >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  {meta.label}
-                </span>
-                {key === 'notifications' && unreadNotifCount > 0 && (
-                  <span
-                    className={`font-mono text-xs tabular-nums ${
-                      active ? 'text-white/90' : 'text-[#3B5BDB] dark:text-[#6384FF]'
+                <button
+                  type="button"
+                  onClick={() => handleNavigate(key)}
+                  className="flex-1 min-w-0 flex items-center justify-between px-3 py-2 text-sm font-medium whitespace-nowrap cursor-pointer text-left"
+                >
+                  <span className="flex items-center gap-2.5 truncate">
+                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{displayLabel}</span>
+                  </span>
+                  {key === 'notifications' && unreadNotifCount > 0 && (
+                    <span
+                      className={`font-mono text-xs tabular-nums ${
+                        active ? 'text-white/90' : 'text-[#3B5BDB] dark:text-[#6384FF]'
+                      }`}
+                    >
+                      {unreadNotifCount}
+                    </span>
+                  )}
+                </button>
+                {canInlineRename && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditingNavKey(key);
+                      setEditingNavValue(displayLabel);
+                    }}
+                    aria-label={`Rename ${displayLabel}`}
+                    title={`Rename "${displayLabel}"`}
+                    className={`mr-1.5 p-1 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer shrink-0 ${
+                      active
+                        ? 'text-white/85 hover:bg-white/20'
+                        : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700/70'
                     }`}
                   >
-                    {unreadNotifCount}
-                  </span>
+                    <Pencil className="w-3 h-3" aria-hidden="true" />
+                  </button>
                 )}
-              </button>
+              </div>
             );
           })}
 
@@ -1016,7 +1191,7 @@ function SteamHubApp() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-              {NAV_META[section].label}
+              {getNavLabel(section)}
             </div>
           </div>
 
@@ -1094,6 +1269,19 @@ function SteamHubApp() {
               )}
             </button>
 
+            {isAdminRole(effectiveRole) && (
+              <button
+                type="button"
+                onClick={() => setPageCustomizeOpen(true)}
+                aria-label={`Page settings for ${getNavLabel(section)}`}
+                title="Customize sidebar menu, rename dropdowns & add custom items"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131C31] px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Settings2 className="w-3.5 h-3.5 text-[#3B5BDB]" aria-hidden="true" />
+                <span className="hidden md:inline">Page Settings</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleToggleTheme}
@@ -1142,6 +1330,12 @@ function SteamHubApp() {
               {data.siteConfig.maintenanceBannerText}
             </div>
           )}
+
+          <PageCustomBanner
+            section={section}
+            siteConfig={data.siteConfig}
+            onNavigate={handleNavigate}
+          />
 
           {section === 'home' && (
             <HomePageView
@@ -1359,6 +1553,22 @@ function SteamHubApp() {
                 }));
                 showToast('Updated school subscription status.');
               }}
+              onApproveOfflineSchool={(schoolId) => {
+                setData((prev) => ({
+                  ...prev,
+                  schools: prev.schools.map((s) =>
+                    s.id === schoolId
+                      ? {
+                          ...s,
+                          subscriptionStatus: 'active',
+                          paidAt: new Date().toISOString(),
+                        }
+                      : s
+                  ),
+                }));
+                appendAudit('Approved offline payment', schoolId, 'Activated school subscription after offline payment check.');
+                showToast('Offline payment approved — school account activated.');
+              }}
             />
           )}
 
@@ -1416,8 +1626,8 @@ function SteamHubApp() {
               onAddRegion={(regionName) => {
                 const cleaned = regionName.trim();
                 if (!cleaned) return;
-                const existing = data.siteConfig.customRegions || [];
-                if (existing.includes(cleaned)) return;
+                const existing = getAllAvailableRegions(data.siteConfig, data.branches);
+                if (existing.some((r) => r.toLowerCase() === cleaned.toLowerCase())) return;
                 saveSiteConfig(
                   {
                     ...data.siteConfig,
@@ -1426,7 +1636,7 @@ function SteamHubApp() {
                   },
                   `Added region "${cleaned}"`
                 );
-                showToast(`Region "${cleaned}" added.`);
+                showToast(`Region "${cleaned}" added across all pages.`);
               }}
               onCreateBranch={(payload) => {
                 if (!isAdminRole(effectiveRole)) return;
@@ -1556,6 +1766,19 @@ function SteamHubApp() {
               activeUser={activeUser}
               effectiveRole={effectiveRole}
               theme={theme}
+              customCategories={data.siteConfig.customAppCategories}
+              onUpdateCategories={(nextCategories) => {
+                setData((prev) => ({
+                  ...prev,
+                  siteConfig: {
+                    ...prev.siteConfig,
+                    customAppCategories: nextCategories,
+                    updatedAt: new Date().toISOString(),
+                  },
+                }));
+                appendAudit('Updated Innovator Hub categories', 'Innovator Hub', `${nextCategories.length} custom categories.`);
+                showToast('Updated Innovator Hub categories.');
+              }}
               onLaunchApp={(appId) => {
                 setData((prev) => ({
                   ...prev,
@@ -1660,6 +1883,7 @@ function SteamHubApp() {
               activeUser={activeUser}
               effectiveRole={effectiveRole}
               siteConfig={data.siteConfig}
+              availableRegions={availableRegions}
               onCreateContent={(item: Omit<ContentItem, 'id' | 'views' | 'completions' | 'weeklyDelta' | 'updatedAt'>) => {
                 if ((item.kind === 'course' || item.kind === 'video') && !canAllocateCoursesOrModules(effectiveRole)) {
                   showToast('Only administrators can allocate or publish courses.');
@@ -1922,7 +2146,13 @@ function SteamHubApp() {
           )}
 
           {section === 'ai_lessons' && (
-            <AiLessonPlannerView activeUser={activeUser} activeSchool={activeSchool} />
+            <AiLessonPlannerView
+              activeUser={activeUser}
+              activeSchool={activeSchool}
+              siteConfig={data.siteConfig}
+              effectiveRole={effectiveRole}
+              onUpdateSiteConfig={saveSiteConfig}
+            />
           )}
 
           {section === 'finance_accounting' && (
@@ -1939,6 +2169,14 @@ function SteamHubApp() {
               activeSchool={activeSchool}
               users={data.users}
               effectiveRole={effectiveRole}
+              curriculumFrameworks={data.siteConfig.curriculumFrameworks || DEFAULT_CURRICULUM_FRAMEWORKS}
+              activeFrameworkKey={data.siteConfig.activeFrameworkKey || 'cbse'}
+              onSelectFramework={(key) => {
+                setData((prev) => ({
+                  ...prev,
+                  siteConfig: { ...prev.siteConfig, activeFrameworkKey: key },
+                }));
+              }}
             />
           )}
 
@@ -2083,11 +2321,33 @@ function SteamHubApp() {
           )}
 
           {section === 'smart_timetable' && (
-            <SmartTimetableView activeUser={activeUser} activeSchool={activeSchool} />
+            <SmartTimetableView
+              activeUser={activeUser}
+              activeSchool={activeSchool}
+              effectiveRole={effectiveRole}
+              timetables={data.smartTimetables || DEFAULT_SMART_TIMETABLES}
+              slotTypeOverride={data.siteConfig.pageDropdownOverrides?.smart_timetable?.slot_types}
+              onChangeTimetables={(nextTimetables) => {
+                setData((prev) => ({ ...prev, smartTimetables: nextTimetables }));
+              }}
+            />
           )}
 
           {section === 'digital_library' && (
-            <DigitalLibraryView activeUser={activeUser} activeSchool={activeSchool} />
+            <DigitalLibraryView
+              activeUser={activeUser}
+              activeSchool={activeSchool}
+              effectiveRole={effectiveRole}
+              books={data.digitalBooks || DEFAULT_DIGITAL_BOOKS}
+              accessRecords={data.bookAccessRecords || []}
+              categoryOverride={data.siteConfig.pageDropdownOverrides?.digital_library?.categories}
+              onChangeBooks={(nextBooks) => {
+                setData((prev) => ({ ...prev, digitalBooks: nextBooks }));
+              }}
+              onChangeAccessRecords={(nextRecords) => {
+                setData((prev) => ({ ...prev, bookAccessRecords: nextRecords }));
+              }}
+            />
           )}
 
           {section === 'alumni_mentorship' && (
@@ -2343,6 +2603,21 @@ function SteamHubApp() {
               activeUser={activeUser}
               effectiveRole={effectiveRole}
               scopedBranchId={scopedBranchId}
+              curriculumFrameworks={data.siteConfig.curriculumFrameworks || DEFAULT_CURRICULUM_FRAMEWORKS}
+              activeFrameworkKey={data.siteConfig.activeFrameworkKey || 'cbse'}
+              onSaveFrameworks={(nextFrameworks, nextKey) => {
+                setData((prev) => ({
+                  ...prev,
+                  siteConfig: {
+                    ...prev.siteConfig,
+                    curriculumFrameworks: nextFrameworks,
+                    activeFrameworkKey: nextKey,
+                    updatedAt: new Date().toISOString(),
+                  },
+                }));
+                appendAudit('Updated education framework', nextKey, 'Saved grading scale & assessment weights.');
+                showToast('Saved education framework settings.');
+              }}
               onUpdateExam={(updated) => {
                 if (effectiveRole === 'teacher' && !isLearnerLinkedToActor('teacher', activeUser, updated.learnerId)) {
                   return;
@@ -2356,8 +2631,15 @@ function SteamHubApp() {
                       : [updated, ...prev.cbseExams],
                   };
                 });
-                appendAudit('Saved CBSE report card', updated.learnerName, `${updated.term} (${updated.termWeightPct}% weightage).`);
-                showToast(`CBSE report saved for ${updated.learnerName}.`);
+                appendAudit('Saved report card evaluation', updated.learnerName, `${updated.term} (${updated.termWeightPct}% weightage).`);
+                showToast(`Report card saved for ${updated.learnerName}.`);
+              }}
+              onDeleteExam={(examId) => {
+                setData((prev) => ({
+                  ...prev,
+                  cbseExams: prev.cbseExams.filter((ex) => ex.id !== examId),
+                }));
+                showToast('Report card deleted.');
               }}
             />
           )}
@@ -2407,7 +2689,8 @@ function SteamHubApp() {
               customRoles={data.siteConfig.customRoles || []}
               scopedBranchId={scopedBranchId}
               apps={data.apps}
-              availableCourses={data.siteConfig.customCourses?.length ? data.siteConfig.customCourses : [...COURSES]}
+              availableCourses={availableCourses}
+              availableRegions={availableRegions}
               activeUser={activeUser}
               effectiveRole={effectiveRole}
               onCreateUser={(payload) => {
@@ -2745,6 +3028,7 @@ function SteamHubApp() {
               invoices={data.invoices}
               effectiveRole={effectiveRole}
               scopedBranchId={scopedBranchId}
+              availableCourses={availableCourses}
               onCreateInvoice={(payload) => {
                 const id = `inv-${Math.floor(110 + Math.random() * 880)}`;
                 setData((prev) => ({
@@ -2793,6 +3077,7 @@ function SteamHubApp() {
               notifications={data.notifications}
               activeUser={activeUser}
               effectiveRole={effectiveRole}
+              availableRegions={availableRegions}
               pushPermission={pushPermission}
               onEnablePush={requestPermission}
               onTestPush={() =>
@@ -2870,7 +3155,7 @@ function SteamHubApp() {
           )}
 
           {section === 'audit' && isAdminRole(effectiveRole) && (
-            <AuditLogView logs={data.auditLogs} />
+            <AuditLogView logs={data.auditLogs} regionCount={availableRegions.length} />
           )}
 
           {section === 'profile' && (
@@ -2886,6 +3171,7 @@ function SteamHubApp() {
               hasServerAuth={hasServerAuth}
               twoFactorAddonEnabled={isAddonEnabled(data.siteConfig.addons, 'addon-two-factor-auth')}
               twoFactorPolicy={data.siteConfig.twoFactor}
+              availableRegions={availableRegions}
               onUpdateProfile={(updates) => {
                 setData((prev) => ({
                   ...prev,
@@ -2935,6 +3221,20 @@ function SteamHubApp() {
         effectiveRole={effectiveRole}
         stackAboveAssistant={canUseAssistant}
       />
+
+      {isAdminRole(effectiveRole) && (
+        <PageCustomizeModal
+          open={pageCustomizeOpen}
+          section={section}
+          defaultNavLabel={NAV_META[section].label}
+          siteConfig={data.siteConfig}
+          onClose={() => setPageCustomizeOpen(false)}
+          onSaveSiteConfig={(nextConfig, auditLabel) => {
+            saveSiteConfig(nextConfig, auditLabel);
+            showToast('Page settings, dropdowns & custom items saved.');
+          }}
+        />
+      )}
 
       {toast && (
         <div

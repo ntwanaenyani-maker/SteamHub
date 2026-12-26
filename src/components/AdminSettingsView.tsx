@@ -5,6 +5,7 @@ import {
   BookOpenText,
   Bot,
   Building2,
+  Copy,
   CreditCard,
   FileText,
   Image,
@@ -199,8 +200,14 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
     try {
       const result = await uploadHomeImageFile(file, slot, hasServerAuth);
       const slotLabel =
-        slot === 'brand_logo'
-          ? 'Website logo'
+        slot === 'dashboard_logo'
+          ? 'Dashboard logo'
+          : slot === 'home_logo'
+          ? 'Home Page logo'
+          : slot === 'login_logo'
+          ? 'Login Page logo'
+          : slot === 'brand_logo'
+          ? 'Master brand logo'
           : slot === 'editorial'
           ? 'Editorial Studio theme image'
           : slot === 'midnight'
@@ -220,8 +227,12 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
         const next: PlatformSettings = {
           ...draft,
           ...(slot === 'brand_logo' ? { brandLogoUrl: result.imageUrl } : {}),
+          ...(slot === 'dashboard_logo' ? { dashboardLogoUrl: result.imageUrl } : {}),
+          ...(slot === 'home_logo' ? { homePageLogoUrl: result.imageUrl } : {}),
+          ...(slot === 'login_logo' ? { loginPageLogoUrl: result.imageUrl } : {}),
           homePage: {
             ...draft.homePage,
+            ...(slot === 'home_logo' ? { logoUrl: result.imageUrl } : {}),
             ...(slot === 'hero' ? { heroImageUrl: result.imageUrl } : {}),
             ...(slot === 'editorial'
               ? {
@@ -238,6 +249,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
           },
           loginPage: {
             ...draft.loginPage,
+            ...(slot === 'login_logo' ? { logoUrl: result.imageUrl } : {}),
             ...(slot === 'login_showcase' ? { showcaseImageUrl: result.imageUrl } : {}),
           },
         };
@@ -436,12 +448,89 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
         <div className="space-y-6">
           {/* 2-Theme Selector */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-5">
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              Choose Home Page theme
-            </h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Applies immediately to both the signed-in Home Page and the public sign-in showcase.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Choose Home Page theme
+                </h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Applies immediately to both the signed-in Home Page and the public sign-in showcase.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab('general')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <Palette className="w-3.5 h-3.5 text-[#3B5BDB] dark:text-[#7493FF]" aria-hidden="true" />
+                Manage all 3 logos
+              </button>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <div className="h-12 w-32 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-1.5 flex items-center justify-center shrink-0">
+                  <img
+                    src={
+                      draft.homePageLogoUrl ||
+                      draft.homePage?.logoUrl ||
+                      draft.brandLogoUrl ||
+                      DEFAULT_BRAND_LOGO
+                    }
+                    alt="Home Page logo preview"
+                    referrerPolicy="no-referrer"
+                    className="max-h-9 w-auto max-w-full object-contain"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <label htmlFor="hp-tab-logo-url" className="block text-xs font-bold text-slate-900 dark:text-slate-100">
+                    Home Page Logo
+                  </label>
+                  <input
+                    id="hp-tab-logo-url"
+                    disabled={!canSuperToggle}
+                    value={draft.homePageLogoUrl || draft.homePage?.logoUrl || ''}
+                    placeholder={draft.brandLogoUrl || DEFAULT_BRAND_LOGO}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraft({
+                        ...draft,
+                        homePageLogoUrl: val,
+                        homePage: { ...draft.homePage, logoUrl: val },
+                      });
+                    }}
+                    className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                  />
+                </div>
+              </div>
+              {canSuperToggle && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3 py-1.5 text-xs font-semibold cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    {uploadingSlot === 'home_logo' ? 'Uploading…' : 'Upload logo'}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="sr-only"
+                      disabled={uploadingSlot !== null}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        void handleUploadImageSlot('home_logo', file);
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => commitDraft(draft, 'Saved Home Page logo')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                    Save
+                  </button>
+                </div>
+              )}
+            </div>
 
             {uploadError && (
               <div
@@ -1554,6 +1643,70 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
                     </label>
                   )}
                 </div>
+              </div>
+
+              <div className="sm:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div className="h-12 w-32 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-1.5 flex items-center justify-center shrink-0">
+                    <img
+                      src={
+                        draft.loginPageLogoUrl ||
+                        draft.loginPage?.logoUrl ||
+                        draft.brandLogoUrl ||
+                        DEFAULT_BRAND_LOGO
+                      }
+                      alt="Login Page logo preview"
+                      referrerPolicy="no-referrer"
+                      className="max-h-9 w-auto max-w-full object-contain"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <label htmlFor="lp-tab-logo-url" className="block text-xs font-bold text-slate-900 dark:text-slate-100">
+                      Login Page Logo
+                    </label>
+                    <input
+                      id="lp-tab-logo-url"
+                      disabled={!canSuperToggle}
+                      value={draft.loginPageLogoUrl || draft.loginPage?.logoUrl || ''}
+                      placeholder={draft.brandLogoUrl || DEFAULT_BRAND_LOGO}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDraft({
+                          ...draft,
+                          loginPageLogoUrl: val,
+                          loginPage: { ...draft.loginPage, logoUrl: val },
+                        });
+                      }}
+                      className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+                {canSuperToggle && (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3 py-1.5 text-xs font-semibold cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                      {uploadingSlot === 'login_logo' ? 'Uploading…' : 'Upload logo'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="sr-only"
+                        disabled={uploadingSlot !== null}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          void handleUploadImageSlot('login_logo', file);
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setTab('general')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      All 3 logos
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="sm:col-span-2">
@@ -2688,71 +2841,402 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
               </button>
             </div>
 
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-4 min-w-0">
-                <div className="h-16 w-40 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-2 flex items-center justify-center shrink-0">
-                  <img
-                    src={draft.brandLogoUrl || DEFAULT_BRAND_LOGO}
-                    alt={draft.brandName}
-                    referrerPolicy="no-referrer"
-                    className="max-h-12 w-auto object-contain"
-                  />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                    Website &amp; Dashboard Logo {canSuperToggle ? '(Super Admin editable)' : '(Super Admin only)'}
-                  </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Appears in the sidebar, Home Page showcase, and sign-in header. Accepts PNG, JPEG, or WebP.
-                  </p>
-                  <p className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
-                    {draft.brandLogoUrl || DEFAULT_BRAND_LOGO}
+            {/* 3-LOGO MANAGEMENT STUDIO: DASHBOARD, HOMEPAGE & LOGIN */}
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <Palette className="w-4 h-4 text-[#3B5BDB] dark:text-[#7493FF]" />
+                    Custom Logos (Dashboard, Home Page &amp; Login Page)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Customize independent logos for your workspace dashboard, public website home page, and login screen.
                   </p>
                 </div>
-              </div>
-              {canSuperToggle && (
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <label className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-3 py-2 text-xs font-semibold cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                    {uploadingSlot === 'brand_logo' ? 'Uploading…' : 'Upload & replace logo'}
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      className="sr-only"
-                      disabled={uploadingSlot !== null}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        void handleUploadImageSlot('brand_logo', file);
-                      }}
-                    />
-                  </label>
-                  {draft.brandLogoUrl && draft.brandLogoUrl !== DEFAULT_BRAND_LOGO && (
+                {canSuperToggle && (
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const master = draft.dashboardLogoUrl || draft.brandLogoUrl || DEFAULT_BRAND_LOGO;
                         commitDraft(
-                          { ...draft, brandLogoUrl: DEFAULT_BRAND_LOGO },
-                          'Reset website logo to default'
-                        )
-                      }
-                      className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          {
+                            ...draft,
+                            brandLogoUrl: master,
+                            dashboardLogoUrl: master,
+                            homePageLogoUrl: master,
+                            loginPageLogoUrl: master,
+                            homePage: { ...draft.homePage, logoUrl: master },
+                            loginPage: { ...draft.loginPage, logoUrl: master },
+                          },
+                          'Applied master logo across all 3 locations'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#3B5BDB] dark:text-[#7493FF] hover:bg-blue-50 dark:hover:bg-blue-950/40 px-2.5 py-1.5 rounded-lg border border-[#3B5BDB]/30 transition-colors cursor-pointer"
+                      title="Sync Dashboard, Home Page, and Login Page to use the same logo"
                     >
-                      Reset default
+                      <Copy className="w-3 h-3" />
+                      Sync all 3 logos
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        commitDraft(
+                          {
+                            ...draft,
+                            brandLogoUrl: DEFAULT_BRAND_LOGO,
+                            dashboardLogoUrl: DEFAULT_BRAND_LOGO,
+                            homePageLogoUrl: DEFAULT_BRAND_LOGO,
+                            loginPageLogoUrl: DEFAULT_BRAND_LOGO,
+                            homePage: { ...draft.homePage, logoUrl: DEFAULT_BRAND_LOGO },
+                            loginPage: { ...draft.loginPage, logoUrl: DEFAULT_BRAND_LOGO },
+                          },
+                          'Reset all 3 logos to default SteamHub brand'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Reset all
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {uploadError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3.5 py-2 text-xs font-medium text-red-700 dark:text-red-300"
+                >
+                  {uploadError}
                 </div>
               )}
-            </div>
 
-            {uploadError && (
-              <div
-                role="alert"
-                className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3.5 py-2 text-xs font-medium text-red-700 dark:text-red-300"
-              >
-                {uploadError}
+              <div className="grid lg:grid-cols-3 gap-4">
+                {/* 1. DASHBOARD LOGO */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 flex flex-col justify-between space-y-3">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                        <LayoutTemplate className="w-3.5 h-3.5 text-[#3B5BDB] dark:text-[#7493FF]" />
+                        Dashboard Logo
+                      </span>
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-[#3B5BDB] dark:text-[#7493FF]">
+                        Sidebar &amp; Header
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                      Appears in the left navigation sidebar, mobile header, and inside admin &amp; student workspaces.
+                    </p>
+
+                    <div className="mt-3 h-16 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-2 flex items-center justify-center">
+                      <img
+                        src={draft.dashboardLogoUrl || draft.brandLogoUrl || DEFAULT_BRAND_LOGO}
+                        alt="Dashboard logo"
+                        referrerPolicy="no-referrer"
+                        className="max-h-12 w-auto max-w-full object-contain"
+                      />
+                    </div>
+
+                    <div className="mt-3">
+                      <label htmlFor="dash-logo-url-input" className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                        Logo URL
+                      </label>
+                      <input
+                        id="dash-logo-url-input"
+                        disabled={!canSuperToggle}
+                        value={draft.dashboardLogoUrl || ''}
+                        placeholder={draft.brandLogoUrl || DEFAULT_BRAND_LOGO}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            dashboardLogoUrl: e.target.value,
+                          })
+                        }
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+
+                  {canSuperToggle && (
+                    <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <label className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-2.5 py-1.5 text-xs font-semibold cursor-pointer">
+                          <Upload className="w-3 h-3" aria-hidden="true" />
+                          {uploadingSlot === 'dashboard_logo' ? 'Uploading…' : 'Upload image'}
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            className="sr-only"
+                            disabled={uploadingSlot !== null}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              void handleUploadImageSlot('dashboard_logo', file);
+                            }}
+                          />
+                        </label>
+                        {draft.dashboardLogoUrl && draft.dashboardLogoUrl !== DEFAULT_BRAND_LOGO && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              commitDraft(
+                                { ...draft, dashboardLogoUrl: DEFAULT_BRAND_LOGO },
+                                'Reset dashboard logo to default'
+                              )
+                            }
+                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            title="Reset dashboard logo to default"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const val = draft.dashboardLogoUrl || draft.brandLogoUrl || DEFAULT_BRAND_LOGO;
+                          commitDraft(
+                            {
+                              ...draft,
+                              dashboardLogoUrl: val,
+                              homePageLogoUrl: val,
+                              loginPageLogoUrl: val,
+                              homePage: { ...draft.homePage, logoUrl: val },
+                              loginPage: { ...draft.loginPage, logoUrl: val },
+                            },
+                            'Applied Dashboard logo to Home & Login'
+                          );
+                        }}
+                        className="w-full text-center text-[10px] font-semibold text-slate-500 dark:text-slate-400 hover:text-[#3B5BDB] dark:hover:text-[#7493FF] py-1 cursor-pointer"
+                      >
+                        Copy this logo to Home &amp; Login
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* 2. HOME PAGE LOGO */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 flex flex-col justify-between space-y-3">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                        <BookOpenText className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        Home Page Logo
+                      </span>
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                        Public Website
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                      Appears in the public website header navbar, hero showcase banner, and footer branding.
+                    </p>
+
+                    <div className="mt-3 h-16 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-2 flex items-center justify-center">
+                      <img
+                        src={draft.homePageLogoUrl || draft.homePage?.logoUrl || draft.brandLogoUrl || DEFAULT_BRAND_LOGO}
+                        alt="Home Page logo"
+                        referrerPolicy="no-referrer"
+                        className="max-h-12 w-auto max-w-full object-contain"
+                      />
+                    </div>
+
+                    <div className="mt-3">
+                      <label htmlFor="home-logo-url-input" className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                        Logo URL
+                      </label>
+                      <input
+                        id="home-logo-url-input"
+                        disabled={!canSuperToggle}
+                        value={draft.homePageLogoUrl || draft.homePage?.logoUrl || ''}
+                        placeholder={draft.brandLogoUrl || DEFAULT_BRAND_LOGO}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDraft({
+                            ...draft,
+                            homePageLogoUrl: val,
+                            homePage: { ...draft.homePage, logoUrl: val },
+                          });
+                        }}
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+
+                  {canSuperToggle && (
+                    <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <label className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-2.5 py-1.5 text-xs font-semibold cursor-pointer">
+                          <Upload className="w-3 h-3" aria-hidden="true" />
+                          {uploadingSlot === 'home_logo' ? 'Uploading…' : 'Upload image'}
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            className="sr-only"
+                            disabled={uploadingSlot !== null}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              void handleUploadImageSlot('home_logo', file);
+                            }}
+                          />
+                        </label>
+                        {(draft.homePageLogoUrl || draft.homePage?.logoUrl) &&
+                          (draft.homePageLogoUrl !== DEFAULT_BRAND_LOGO || draft.homePage?.logoUrl !== DEFAULT_BRAND_LOGO) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                commitDraft(
+                                  {
+                                    ...draft,
+                                    homePageLogoUrl: DEFAULT_BRAND_LOGO,
+                                    homePage: { ...draft.homePage, logoUrl: DEFAULT_BRAND_LOGO },
+                                  },
+                                  'Reset home page logo to default'
+                                )
+                              }
+                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              title="Reset home page logo to default"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const val = draft.homePageLogoUrl || draft.homePage?.logoUrl || draft.brandLogoUrl || DEFAULT_BRAND_LOGO;
+                          commitDraft(
+                            {
+                              ...draft,
+                              dashboardLogoUrl: val,
+                              homePageLogoUrl: val,
+                              loginPageLogoUrl: val,
+                              homePage: { ...draft.homePage, logoUrl: val },
+                              loginPage: { ...draft.loginPage, logoUrl: val },
+                            },
+                            'Applied Home Page logo to Dashboard & Login'
+                          );
+                        }}
+                        className="w-full text-center text-[10px] font-semibold text-slate-500 dark:text-slate-400 hover:text-[#3B5BDB] dark:hover:text-[#7493FF] py-1 cursor-pointer"
+                      >
+                        Copy this logo to Dashboard &amp; Login
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* 3. LOGIN PAGE LOGO */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 flex flex-col justify-between space-y-3">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+                        Login Page Logo
+                      </span>
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300">
+                        Sign-in &amp; Signup
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                      Appears on the sign-in screen, learner self-registration, and institution portal headers.
+                    </p>
+
+                    <div className="mt-3 h-16 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-2 flex items-center justify-center">
+                      <img
+                        src={draft.loginPageLogoUrl || draft.loginPage?.logoUrl || draft.brandLogoUrl || DEFAULT_BRAND_LOGO}
+                        alt="Login Page logo"
+                        referrerPolicy="no-referrer"
+                        className="max-h-12 w-auto max-w-full object-contain"
+                      />
+                    </div>
+
+                    <div className="mt-3">
+                      <label htmlFor="login-logo-url-input" className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                        Logo URL
+                      </label>
+                      <input
+                        id="login-logo-url-input"
+                        disabled={!canSuperToggle}
+                        value={draft.loginPageLogoUrl || draft.loginPage?.logoUrl || ''}
+                        placeholder={draft.brandLogoUrl || DEFAULT_BRAND_LOGO}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDraft({
+                            ...draft,
+                            loginPageLogoUrl: val,
+                            loginPage: { ...draft.loginPage, logoUrl: val },
+                          });
+                        }}
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+
+                  {canSuperToggle && (
+                    <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <label className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-2.5 py-1.5 text-xs font-semibold cursor-pointer">
+                          <Upload className="w-3 h-3" aria-hidden="true" />
+                          {uploadingSlot === 'login_logo' ? 'Uploading…' : 'Upload image'}
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            className="sr-only"
+                            disabled={uploadingSlot !== null}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              void handleUploadImageSlot('login_logo', file);
+                            }}
+                          />
+                        </label>
+                        {(draft.loginPageLogoUrl || draft.loginPage?.logoUrl) &&
+                          (draft.loginPageLogoUrl !== DEFAULT_BRAND_LOGO || draft.loginPage?.logoUrl !== DEFAULT_BRAND_LOGO) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                commitDraft(
+                                  {
+                                    ...draft,
+                                    loginPageLogoUrl: DEFAULT_BRAND_LOGO,
+                                    loginPage: { ...draft.loginPage, logoUrl: DEFAULT_BRAND_LOGO },
+                                  },
+                                  'Reset login page logo to default'
+                                )
+                              }
+                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              title="Reset login page logo to default"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const val = draft.loginPageLogoUrl || draft.loginPage?.logoUrl || draft.brandLogoUrl || DEFAULT_BRAND_LOGO;
+                          commitDraft(
+                            {
+                              ...draft,
+                              dashboardLogoUrl: val,
+                              homePageLogoUrl: val,
+                              loginPageLogoUrl: val,
+                              homePage: { ...draft.homePage, logoUrl: val },
+                              loginPage: { ...draft.loginPage, logoUrl: val },
+                            },
+                            'Applied Login Page logo to Dashboard & Home'
+                          );
+                        }}
+                        className="w-full text-center text-[10px] font-semibold text-slate-500 dark:text-slate-400 hover:text-[#3B5BDB] dark:hover:text-[#7493FF] py-1 cursor-pointer"
+                      >
+                        Copy this logo to Dashboard &amp; Home
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
-            )}
+            </div>
 
             <div className="grid sm:grid-cols-2 gap-4">
               <div>

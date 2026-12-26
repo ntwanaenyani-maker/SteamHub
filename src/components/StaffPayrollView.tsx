@@ -14,6 +14,24 @@ export const StaffPayrollView: React.FC<StaffPayrollViewProps> = ({ activeUser, 
     { id: 'st-3', name: 'Dr. John Mokoena', role: 'Principal & Head Administrator', status: 'On Leave', hours: '140 hrs', stipend: 'R 55,000' },
     { id: 'st-4', name: 'Ms. Chloe van Wyk', role: 'Computer Science Instructor', status: 'Clocked In', hours: '160 hrs', stipend: 'R 32,000' },
   ]);
+  const [payrollNotice, setPayrollNotice] = useState<string | null>(null);
+
+  const handleExportPayroll = () => {
+    const header = 'Educator,Role,Status,Hours,Stipend';
+    const rows = staffList.map(
+      (st) => `"${st.name}","${st.role}","${st.status}","${st.hours}","${st.stipend}"`
+    );
+    const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'steamhub-payroll-summary.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setPayrollNotice('Exported monthly payroll summary sheet (CSV).');
+  };
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
@@ -30,7 +48,7 @@ export const StaffPayrollView: React.FC<StaffPayrollViewProps> = ({ activeUser, 
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => alert('Exporting monthly payroll summary sheet (CSV & SARS tax format)…')}
+            onClick={handleExportPayroll}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -38,6 +56,22 @@ export const StaffPayrollView: React.FC<StaffPayrollViewProps> = ({ activeUser, 
           </button>
         </div>
       </div>
+
+      {payrollNotice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-300"
+        >
+          <span>{payrollNotice}</span>
+          <button
+            type="button"
+            onClick={() => setPayrollNotice(null)}
+            className="text-emerald-700 dark:text-emerald-300 font-semibold hover:underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="grid sm:grid-cols-3 gap-4">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131C31] p-4 space-y-1 shadow-xs">
@@ -92,7 +126,11 @@ export const StaffPayrollView: React.FC<StaffPayrollViewProps> = ({ activeUser, 
                   <td className="py-3 px-3 text-right">
                     <button
                       type="button"
-                      onClick={() => alert(`Opening payslip & attendance record for ${st.name}`)}
+                      onClick={() =>
+                        setPayrollNotice(
+                          `Payslip summary for ${st.name}: ${st.hours} logged · Stipend ${st.stipend} (${st.status}).`
+                        )
+                      }
                       className="rounded border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                     >
                       View Payslip

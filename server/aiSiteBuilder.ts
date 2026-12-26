@@ -159,6 +159,7 @@ const VALID_BASE_ROLES = new Set<Exclude<RoleKey, 'super_admin'>>([
   'learner',
   'parent',
   'billing_officer',
+  'driver',
 ]);
 
 const AI_SITE_PLAN_SCHEMA = {

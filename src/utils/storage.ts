@@ -1,5 +1,10 @@
 import type { AppStateData } from '../types/steamhub';
 import { createSeedData } from '../data/seedData';
+import {
+  DEFAULT_CURRICULUM_FRAMEWORKS,
+  DEFAULT_DIGITAL_BOOKS,
+  DEFAULT_SMART_TIMETABLES,
+} from './schoolFeatures';
 
 const STORAGE_KEY = 'steamhub_workspace_v2';
 const THEME_KEY = 'steamhub_theme';
@@ -83,6 +88,17 @@ export function loadWorkspaceState(): AppStateData {
         Array.isArray(parsed.timetableSlots) && parsed.timetableSlots.length
           ? parsed.timetableSlots
           : seed.timetableSlots,
+      smartTimetables:
+        Array.isArray(parsed.smartTimetables) && parsed.smartTimetables.length > 0
+          ? parsed.smartTimetables
+          : DEFAULT_SMART_TIMETABLES,
+      digitalBooks:
+        Array.isArray(parsed.digitalBooks) && parsed.digitalBooks.length > 0
+          ? parsed.digitalBooks
+          : DEFAULT_DIGITAL_BOOKS,
+      bookAccessRecords: Array.isArray(parsed.bookAccessRecords)
+        ? parsed.bookAccessRecords
+        : [],
       submissions: Array.isArray(parsed.submissions) ? parsed.submissions : seed.submissions,
       formSubmissions: Array.isArray(parsed.formSubmissions)
         ? parsed.formSubmissions
@@ -155,8 +171,34 @@ export function loadWorkspaceState(): AppStateData {
                 ? parsed.siteConfig.customForms
                 : seed.siteConfig.customForms,
             addons: mergedAddons,
+            customAppCategories: Array.isArray(parsed.siteConfig.customAppCategories)
+              ? parsed.siteConfig.customAppCategories
+              : [],
+            curriculumFrameworks:
+              Array.isArray(parsed.siteConfig.curriculumFrameworks) &&
+              parsed.siteConfig.curriculumFrameworks.length > 0
+                ? parsed.siteConfig.curriculumFrameworks
+                : DEFAULT_CURRICULUM_FRAMEWORKS,
+            activeFrameworkKey: parsed.siteConfig.activeFrameworkKey || 'cbse',
+            sidebarNavOverrides:
+              parsed.siteConfig.sidebarNavOverrides &&
+              typeof parsed.siteConfig.sidebarNavOverrides === 'object'
+                ? parsed.siteConfig.sidebarNavOverrides
+                : {},
+            sectionPageOverrides:
+              parsed.siteConfig.sectionPageOverrides &&
+              typeof parsed.siteConfig.sectionPageOverrides === 'object'
+                ? parsed.siteConfig.sectionPageOverrides
+                : {},
           }
-        : seed.siteConfig,
+        : {
+            ...seed.siteConfig,
+            customAppCategories: [],
+            curriculumFrameworks: DEFAULT_CURRICULUM_FRAMEWORKS,
+            activeFrameworkKey: 'cbse',
+            sidebarNavOverrides: {},
+            sectionPageOverrides: {},
+          },
     };
   } catch {
     return createSeedData();

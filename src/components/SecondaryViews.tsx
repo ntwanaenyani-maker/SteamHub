@@ -876,9 +876,11 @@ export const BillingView: React.FC<{
   invoices: InvoiceRecord[];
   effectiveRole: RoleKey;
   scopedBranchId?: string;
+  availableCourses?: string[];
   onCreateInvoice: (payload: { learnerName: string; courseName: string; amountZar: number; dueDate: string }) => void;
   onMarkPaid: (invoiceId: string) => void;
-}> = ({ invoices: rawInvoices, effectiveRole, scopedBranchId = 'all', onCreateInvoice, onMarkPaid }) => {
+}> = ({ invoices: rawInvoices, effectiveRole, scopedBranchId = 'all', availableCourses, onCreateInvoice, onMarkPaid }) => {
+  const courseOptions = availableCourses && availableCourses.length > 0 ? availableCourses : [...COURSES];
   const roleFilteredInvoices =
     effectiveRole === 'driver'
       ? rawInvoices.filter((i) => i.category === 'transport' || i.courseName.toLowerCase().includes('transport'))
@@ -887,7 +889,7 @@ export const BillingView: React.FC<{
   const canWrite = isAdminRole(effectiveRole) || effectiveRole === 'billing_officer' || effectiveRole === 'driver';
   const [showCreate, setShowCreate] = useState(false);
   const [learnerName, setLearnerName] = useState('');
-  const [courseName, setCourseName] = useState<string>(COURSES[0]);
+  const [courseName, setCourseName] = useState<string>(courseOptions[0]);
   const [amount, setAmount] = useState('450');
   const [dueDate, setDueDate] = useState('2027-01-31');
 
@@ -967,7 +969,7 @@ export const BillingView: React.FC<{
         >
           <input required value={learnerName} onChange={(e) => setLearnerName(e.target.value)} placeholder="Learner name" aria-label="Learner name" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100" />
           <select value={courseName} onChange={(e) => setCourseName(e.target.value)} aria-label="Course name" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100">
-            {COURSES.map((c) => <option key={c} value={c}>{c}</option>)}
+            {courseOptions.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
           <input type="number" min="0" required value={amount} onChange={(e) => setAmount(e.target.value)} aria-label="Amount in Rand" className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100" />
           <button type="submit" className="rounded-lg bg-[#3B5BDB] text-white text-xs font-semibold px-4 py-2 cursor-pointer">
@@ -1083,8 +1085,8 @@ export const LeaderboardView: React.FC<{
 };
 
 /* ---------- AUDIT LOG ---------- */
-export const AuditLogView: React.FC<{ logs: AuditLogEntry[] }> = ({ logs }) => {
-  const [regionNote] = useState(REGIONS.length);
+export const AuditLogView: React.FC<{ logs: AuditLogEntry[]; regionCount?: number }> = ({ logs, regionCount }) => {
+  const regionNote = regionCount ?? REGIONS.length;
   return (
     <div className="space-y-6">
       <div className="flex items-end justify-between gap-4">

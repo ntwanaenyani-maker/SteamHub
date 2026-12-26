@@ -34,28 +34,21 @@ import { isAdminRole } from '../utils/rbac';
 import { getAuthHeaders } from '../lib/authHeaders';
 import { resolveHubAdminSourceUrl, resolveHubFallbackUrl } from '../data/hubFallbackUrls';
 import { DesignStudioWorkspace, TypingTrainerWorkspace } from './BuiltInHubWorkspaces';
+import { DEFAULT_APP_CATEGORIES, mergeAppCategories } from '../utils/schoolFeatures';
 
 interface InnovatorHubViewProps {
   apps: SteamApp[];
   activeUser: UserRecord;
   effectiveRole: RoleKey;
   theme: 'light' | 'dark';
+  customCategories?: string[];
+  onUpdateCategories?: (next: string[]) => void;
   onLaunchApp: (appId: string) => void;
   onAddApp: (app: Omit<SteamApp, 'id' | 'launchCount' | 'weeklyDelta'>, customUrl?: string) => void;
   onUpdateApp?: (appId: string, updates: Partial<SteamApp>, customUrl?: string) => void;
   onToggleApp: (appId: string) => void;
   onDeleteApp: (appId: string) => void;
 }
-
-const CATEGORIES: ('All' | AppCategory)[] = [
-  'All',
-  'Coding',
-  'Robotics',
-  'Design',
-  'Science',
-  'Maths',
-  'Skills',
-];
 
 function renderAppIcon(iconKey: string) {
   switch (iconKey) {
@@ -95,6 +88,8 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
   activeUser,
   effectiveRole,
   theme,
+  customCategories,
+  onUpdateCategories,
   onLaunchApp,
   onAddApp,
   onUpdateApp,
@@ -109,6 +104,21 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
+  const [showCatManager, setShowCatManager] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+
+  const [localCustomCats, setLocalCustomCats] = useState<string[]>(customCategories || []);
+  const effectiveCustomCats = customCategories ?? localCustomCats;
+  const allCategories = useMemo(
+    () => mergeAppCategories(effectiveCustomCats, apps),
+    [effectiveCustomCats, apps]
+  );
+  const filterCategories = useMemo(() => ['All', ...allCategories], [allCategories]);
+
+  const commitCategories = (next: string[]) => {
+    setLocalCustomCats(next);
+    if (onUpdateCategories) onUpdateCategories(next);
+  };
 
   // Server-resolved admin-only URLs (strictly empty for non-admin sessions)
   const [adminUrlMap, setAdminUrlMap] = useState<Record<string, string>>({});
@@ -300,16 +310,106 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
         </div>
 
         {canAdmin && (
-          <button
-            type="button"
-            onClick={() => setShowAddForm((prev) => !prev)}
-            className="inline-flex items-center gap-2 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-4 py-2 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
-          >
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            Add app
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setShowCatManager((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131C31] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Sliders className="w-3.5 h-3.5" aria-hidden="true" />
+              Manage categories
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddForm((prev) => !prev)}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-4 py-2 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              Add app
+            </button>
+          </div>
         )}
       </div>
+
+      {canAdmin && showCatManager && (
+        <section className="rounded-xl border border-[#3B5BDB]/30 bg-white dark:bg-[#131C31] p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Manage Innovator Hub Categories
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Add new categories or remove unused custom categories. Changes apply immediately to filter tabs and app forms.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCatManager(false)}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {allCategories.map((cat) => {
+              const isDefault = (DEFAULT_APP_CATEGORIES as readonly string[]).includes(cat);
+              const count = apps.filter((a) => a.category.toLowerCase() === cat.toLowerCase()).length;
+              return (
+                <span
+                  key={cat}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200"
+                >
+                  <span>{cat}</span>
+                  <span className="font-mono text-[10px] text-slate-400">({count})</span>
+                  {!isDefault && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        commitCategories(effectiveCustomCats.filter((c) => c !== cat));
+                        if (category === cat) setCategory('All');
+                      }}
+                      aria-label={`Remove category ${cat}`}
+                      className="text-red-500 hover:text-red-700 cursor-pointer ml-0.5"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </span>
+              );
+            })}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const cleaned = newCategoryName.trim();
+              if (!cleaned) return;
+              if (!allCategories.some((c) => c.toLowerCase() === cleaned.toLowerCase())) {
+                commitCategories([...effectiveCustomCats, cleaned]);
+              }
+              setNewCat(cleaned);
+              setNewCategoryName('');
+            }}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <input
+              value={newCategoryName}
+              onChange={(e) => setNewCategoryName(e.target.value)}
+              placeholder="New category name (e.g. AI & ML, Drones, Media)"
+              aria-label="New category name"
+              className="flex-1 min-w-[220px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B5BDB] hover:bg-[#324FC4] text-white px-4 py-2 text-xs font-semibold cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add category
+            </button>
+          </form>
+        </section>
+      )}
 
       {canAdmin && showAddForm && (
         <form
@@ -354,7 +454,7 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
               onChange={(e) => setNewCat(e.target.value as AppCategory)}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
             >
-              {CATEGORIES.filter((c) => c !== 'All').map((c) => (
+              {allCategories.map((c) => (
                 <option key={c} value={c}>{c}</option>
               ))}
             </select>
@@ -392,7 +492,7 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
       {/* Search + Category filter */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 self-start">
-          {CATEGORIES.map((c) => (
+          {filterCategories.map((c) => (
             <button
               key={c}
               type="button"
@@ -553,7 +653,7 @@ export const InnovatorHubView: React.FC<InnovatorHubViewProps> = ({
                   onChange={(e) => setEditCat(e.target.value as AppCategory)}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-slate-900 dark:text-slate-100"
                 >
-                  {CATEGORIES.filter((c) => c !== 'All').map((c) => (
+                  {allCategories.map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
                 </select>
